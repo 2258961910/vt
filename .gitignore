@@ -28,7 +28,10 @@ models/
 *.pth
 
 # ============ 媒体素材（体积/版权，不进仓库）============
-samples/
+# 只放行单元测试要用的两个纯文本夹具，音视频一律不进
+samples/*
+!samples/demo.srt
+!samples/glossary.example.txt
 *.mp4
 *.mkv
 *.mov

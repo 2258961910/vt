@@ -1,0 +1,8 @@
+# 术语表格式示例（把这个文件路径填到 config.toml 的 [glossary] path）
+# 每行 原文=译文；也支持逗号或制表符分隔。以 # 开头为注释。
+# 影视剧场景重点是角色名、地名、组织名、专有名词的前后一致。
+#
+# The House=家族
+# Mr. Kessler=凯斯勒先生
+# Blackwater Bay=黑水湾
+# Project Nightfall=夜幕计划
