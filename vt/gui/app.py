@@ -1202,7 +1202,10 @@ class MainWindow(QMainWindow):
     def _sync_timeline(self) -> None:
         self._fit_columns()
         self.tl_page.set_cues(self.cues, self._duration())
-        self.tl_page.set_position(self.player.player.position() / 1000.0)
+        # 只是把播放头对准当前时间：识别/翻译里每 40ms 刷一次，跟随滚动会把
+        # 用户正在翻看的后半段一次次拽回开头。真正的跟随交给播放位置回调。
+        self.tl_page.set_position(self.player.player.position() / 1000.0,
+                                  follow=False)
         self._sync_row_actions()
 
     def on_cell_double_clicked(self, row: int, _col: int) -> None:
@@ -1319,6 +1322,8 @@ class MainWindow(QMainWindow):
     def on_player_playing(self, playing: bool) -> None:
         self._player_on = playing
         self.player.set_play_label(playing)
+        # 只在播放时让视口跟着播放头走；暂停后用户翻到哪里就停在哪里
+        self.tl_page.follow_playhead(playing)
         if not playing:
             self._playing_idx = None      # 暂停后就别再抢选中行
             # 单句播完（窗口已解除）才退出试听态；seek 引起的瞬时暂停不算
@@ -1599,9 +1604,10 @@ class MainWindow(QMainWindow):
         self._sync_header_text()
         if self._view == "timeline":
             self.tl_page.set_cues(self.cues, self._duration())
-            # 只挪播放头：切回视图别把用户刚才选中的那条顶掉
+            # 只挪播放头：切回视图别把用户刚才选中的那条顶掉，
+            # 也别把他之前滚到的位置换成播放头所在的片段
             self.tl_page.set_position(self.player.player.position() / 1000.0,
-                                      sync_card=False)
+                                      sync_card=False, follow=False)
             self._sync_row_actions()
             self.stack.setCurrentWidget(self.tl_page)
             return

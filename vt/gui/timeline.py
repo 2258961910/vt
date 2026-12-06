@@ -617,7 +617,7 @@ class TimelinePage(QWidget):
         self.btn_undo.clicked.connect(self.undoRequested)
         self.card.editRequested.connect(self._on_card_edit)
         self.card.clear()
-        self._follow = True
+        self._follow = False              # 播放时才跟，暂停后视口听用户的
         self._follow_saved: bool | None = None      # 拖动时暂时关掉跟随
 
     # ---------------- 对外 ----------------
@@ -673,11 +673,18 @@ class TimelinePage(QWidget):
         if idx:
             self.show_cue(idx)
 
-    def set_position(self, sec: float, *, sync_card: bool = True) -> None:
-        """更新播放头。sync_card=False 只挪轴、不抢当前选中的那条。"""
+    def set_position(self, sec: float, *, sync_card: bool = True,
+                     follow: bool = True) -> None:
+        """更新播放头。sync_card=False 只挪轴、不抢当前选中的那条。
+
+        follow=False 用于「数据刷新顺带同步一下位置」：识别/翻译过程中每 40ms
+        都会刷一次，此时播放头还停在 0，若跟着滚动就会把用户正在看的后半段
+        一次次拽回开头（缩放之后尤其明显）。
+        """
         self.track.set_position(sec)
         if self.card.editing or not sync_card:
-            self._follow_playhead()
+            if follow:
+                self._follow_playhead()
             return
         cue = next((c for c in self.track.cues if c.idx == self.track.current), None)
         if cue is not None:
@@ -687,7 +694,8 @@ class TimelinePage(QWidget):
                 self.card.set_frac((sec - cue.start) / max(0.1, cue.end - cue.start))
             else:
                 self.card.set_frac(0.0)
-        self._follow_playhead()
+        if follow:
+            self._follow_playhead()
 
     def show_cue(self, idx: int, *, editing: bool = False) -> None:
         self.track.set_selected(idx)
