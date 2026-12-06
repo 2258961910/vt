@@ -46,11 +46,19 @@ def fmt_short(sec: float) -> str:
 
 
 class TimelineWidget(QWidget):
-    """一条时间轴：语音段（长度＝时长×比例）+ 刻度。原文写在段里，译文看浮层。"""
+    """一条时间轴：语音段（长度＝时长×比例）+ 刻度。原文写在段里，译文看浮层。
+
+    键盘：← → 上一条/下一条（只选中，不播），Enter 播这一条，空格播放/暂停。
+    右键某一段弹出快捷菜单（试听 / 编辑 / 重译 / 重识 / 撤销）。
+    """
 
     cueClicked = pyqtSignal(int)         # 第几条（1 起）
     cueDoubleClicked = pyqtSignal(int)   # 双击：只播这一句
     seekRequested = pyqtSignal(float)
+    stepRequested = pyqtSignal(int)      # ←/→，参数是 ±1
+    playCueRequested = pyqtSignal(int)   # Enter
+    playToggleRequested = pyqtSignal()   # 空格
+    cueMenuRequested = pyqtSignal(int, QPoint)   # 右键：哪一条 + 弹出位置
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -72,6 +80,9 @@ class TimelineWidget(QWidget):
         self.setFixedHeight(TRACK_H)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 点一下就拿到焦点，←/→/空格/Enter 才能在轴上用；焦点跑到浮层输入框时自然失效
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setToolTip("←/→ 上一条下一条 · Enter 试听 · 空格播放/暂停 · 右键更多")
 
     # ---------------- 数据 ----------------
 
@@ -342,6 +353,34 @@ class TimelineWidget(QWidget):
         if idx:
             self.cueDoubleClicked.emit(idx)
 
+    def contextMenuEvent(self, event) -> None:
+        """右键：给这条字幕弹出快捷菜单；点在空白处就只问"从这里播"。"""
+        idx = self.cue_at_x(event.pos().x())
+        self.cueMenuRequested.emit(idx, event.globalPos())
+        event.accept()
+
+    def step_idx(self, delta: int) -> int:
+        """←/→ 的目标：当前那条（没选中就跟播放头）往前/后挪一格，到头就停住。"""
+        if not self.cues:
+            return 0
+        cur = self.selected or self.current or self.cues[0].idx
+        i = next((k for k, c in enumerate(self.cues) if c.idx == cur), 0)
+        return self.cues[min(max(0, i + delta), len(self.cues) - 1)].idx
+
+    def keyPressEvent(self, event) -> None:
+        k = event.key()
+        if k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self.stepRequested.emit(-1 if k == Qt.Key.Key_Left else 1)
+        elif k in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            if self.selected:
+                self.playCueRequested.emit(self.selected)
+        elif k == Qt.Key.Key_Space:
+            self.playToggleRequested.emit()
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+
 
 class TimelinePage(QWidget):
     """右侧主区：大画面（浮层贴在画面下沿）+ 时间轴。"""
@@ -350,6 +389,8 @@ class TimelinePage(QWidget):
     cueActivated = pyqtSignal(int)       # 双击：只播这一句
     seekRequested = pyqtSignal(float)
     undoRequested = pyqtSignal()         # 撤销上一次重译/重识
+    playToggleRequested = pyqtSignal()   # 空格：播放 / 暂停
+    cueMenuRequested = pyqtSignal(int, QPoint)   # 右键某一段（0 = 空白处）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -423,6 +464,10 @@ class TimelinePage(QWidget):
         self.track.cueClicked.connect(self._on_cue)
         self.track.cueDoubleClicked.connect(self.cueActivated)
         self.track.seekRequested.connect(self.seekRequested)
+        self.track.stepRequested.connect(self._on_step)
+        self.track.playCueRequested.connect(self.cueActivated)
+        self.track.playToggleRequested.connect(self.playToggleRequested)
+        self.track.cueMenuRequested.connect(self.cueMenuRequested)
         box.addWidget(self.scroll)
 
         self.btn_zoom_in.clicked.connect(lambda: self.track.zoom(1.5))
@@ -539,6 +584,19 @@ class TimelinePage(QWidget):
         self.card.begin_edit(cue)
         self.cueSelected.emit(idx)
 
+    def _on_step(self, delta: int) -> None:
+        """←/→：选中上一条/下一条并滚过去，不播放（试听交给 Enter 或双击）。"""
+        idx = self.track.step_idx(delta)
+        if not idx:
+            return
+        if self.card.editing:
+            self.card.end_edit(commit=True)      # 万一还在改，先落盘再换
+        self.show_cue(idx)
+        cue = next((c for c in self.track.cues if c.idx == idx), None)
+        if cue is not None:
+            self._scroll_to(cue.start)
+        self.cueSelected.emit(idx)
+
     def _on_cue(self, idx: int) -> None:
         """单击语音段：选中 + 打开浮层编辑，不播放（播放交给左上角按钮或双击）。"""
         cue = next((c for c in self.track.cues if c.idx == idx), None)
@@ -557,6 +615,7 @@ class TimelinePage(QWidget):
         idx = self.track.selected or self.track.current
         if idx:
             self.show_cue(idx)
+        self.track.setFocus()        # Esc 收起后焦点还给轴，←/→ 能立刻接着用
 
     def _scroll_to(self, sec: float) -> None:
         bar = self.scroll.horizontalScrollBar()

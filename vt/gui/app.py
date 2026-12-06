@@ -512,6 +512,8 @@ class MainWindow(QMainWindow):
         self.tl_page.cueActivated.connect(self.play_cue_index)
         self.tl_page.seekRequested.connect(self.seek_to)
         self.tl_page.undoRequested.connect(self.undo_last)
+        self.tl_page.playToggleRequested.connect(self.toggle_play)
+        self.tl_page.cueMenuRequested.connect(self.on_timeline_menu)
         self.tl_page.card.saved.connect(self.on_card_saved)
         self.tl_page.card.retranslateRequested.connect(self.retranslate_current)
         self.tl_page.card.resegmentRequested.connect(self.resegment_current)
@@ -1230,6 +1232,44 @@ class MainWindow(QMainWindow):
             act_undo = menu.addAction(f"撤销刚才的{self._undo['kind']}", self.undo_last)
             act_undo.setEnabled(self._undo["idx"] == cue.idx)
         menu.exec(self.table.viewport().mapToGlobal(at))
+
+    def on_timeline_menu(self, idx: int, pos) -> None:
+        """时间轴上右键：动作和表格里那套一致，不用先切回表格视图。"""
+        menu = QMenu(self)
+        if not idx:                     # 空白处：只给一个播/停
+            menu.addAction("播放 / 暂停", self.toggle_play)
+            menu.exec(pos)
+            return
+        cue = next((c for c in self.cues if c.idx == idx), None)
+        if cue is None:
+            return
+        if self.tl_page.card.editing:   # 别把正在改的那条冲掉
+            self.tl_page.card.end_edit(commit=True)
+        self.tl_page.show_cue(idx)      # 先选中：下面每个动作都按这条走
+        self.on_timeline_select(idx)
+        busy = bool(self._retrans) or bool(self._reseg) or self._running
+        menu.addAction("试听这一句", lambda: self.play_cue_index(idx))
+        act_edit = menu.addAction("编辑原文 / 译文",
+                                  lambda: self.tl_page.show_cue(idx, editing=True))
+        # 浮层编辑跟表格的编辑触发器无关：有字幕、没在跑就能改
+        act_edit.setEnabled(self._mode == "cues" and not busy)
+        act_retrans = menu.addAction("重新翻译这一条",
+                                     lambda: self.retranslate_current(idx))
+        act_retrans.setEnabled(not busy)
+        act_reseg = menu.addAction("重新识别这一句（局部）",
+                                   lambda: self.resegment_current(idx))
+        act_reseg.setEnabled(not busy and self._audio_for() is not None)
+        if self._undo:
+            menu.addSeparator()
+            act_undo = menu.addAction(f"撤销刚才的{self._undo['kind']}", self.undo_last)
+            act_undo.setEnabled(self._undo["idx"] == idx)
+        menu.exec(pos)
+
+    def toggle_play(self) -> None:
+        """空格：播放 / 暂停（浮层输入框有焦点时不会走到这里）。"""
+        if not self.media:
+            return
+        self.player.toggle()
 
     def edit_current(self) -> None:
         """键盘 F2 之外的编辑入口：进编辑态，光标落到译文列。"""
