@@ -70,6 +70,9 @@ class TimelineWidget(QWidget):
         self._f_tr.setBold(False)
         self._f_axis = QFont()
         self._f_axis.setPointSizeF(max(7.5, self._f_axis.pointSizeF() - 1.5))
+        # 语音段里内嵌的原文：比刻度字大一点，压在 22px 高的色块里还能居中
+        self._f_seg = QFont()
+        self._f_seg.setPointSizeF(max(7.5, self._f_seg.pointSizeF() - 0.5))
         self.setMouseTracking(True)
         self.setFixedHeight(TRACK_H)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -279,6 +282,11 @@ class TimelineWidget(QWidget):
                 p.setBrush(QColor(255, 255, 255, 150))
                 p.drawRoundedRect(r, 3.5, 3.5)
 
+            # 译文在浮层和上面的字幕带里都有，段里只放原文：
+            # 放大后一眼能看出这段在说什么，不用先点开
+            pale = c.idx == self.current and c.idx != self.selected
+            self._paint_seg_text(p, r, c, color, pale)
+
             if c.idx == self.selected:
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(C_SEG_SEL), 2))
@@ -293,6 +301,25 @@ class TimelineWidget(QWidget):
                     p.drawRoundedRect(self._seg_rect(c).adjusted(-1, -1, 1, 1), 4.5, 4.5)
                     p.setPen(Qt.PenStyle.NoPen)
                     break
+
+    def _paint_seg_text(self, p: QPainter, r: QRectF, c, color: str,
+                        pale: bool = False) -> None:
+        """把原文压在色块里。块太窄就只留纯色，缩到全览时不至于糊成一片。
+
+        pale：当前播放的那条但没被选中，块上盖过一层白蒙版，字得跟着换深色。
+        """
+        text = " ".join((c.text or "").split())     # SRT 里可能带换行，单行画不下
+        if not text or r.width() < 44:
+            return
+        fm = QFontMetrics(self._f_seg)
+        inner = r.adjusted(6, 0, -6, 0)
+        if inner.width() < 18:
+            return
+        p.setFont(self._f_seg)
+        p.setPen(QColor("#1f2328" if (color == C_PENDING or pale) else "#ffffff"))
+        p.drawText(inner, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(text, Qt.TextElideMode.ElideRight, int(inner.width())))
+        p.setPen(Qt.PenStyle.NoPen)
 
     def _paint_axis(self, p: QPainter) -> None:
         y = TEXT_H + GAP_H + SEG_H
