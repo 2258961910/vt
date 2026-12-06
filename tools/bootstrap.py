@@ -286,6 +286,8 @@ def main() -> int:
     say(f"显卡     : {gpu or '没检测到 NVIDIA 卡'}"
         + (f"（驱动支持 CUDA {driver}）" if driver else ""))
     say(f"torch    : {label_of(channel)}")
+    if not args.mirror:
+        say("提示     : 国内网络直连 PyPI 常常只有几十 KB/s，慢到离谱就重跑并加 --mirror")
 
     rc = _ensure_venv(args.check)
     if rc:
