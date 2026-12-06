@@ -28,6 +28,7 @@ DRAG_PX = 10         # 死区：移动不到这么多像素算点击，别一抖
 EDGE_PX = 6          # 色块左右这几像素是改时间的把手
 MIN_DRAG_W = 12      # 比这还窄的块只能点，拖不动（长视频全览时一句就几像素）
 MIN_CUE = 0.20       # 拖到最短保留 0.2 秒：再短就没法读了
+SEEK_JUMP = 0.75     # 位置一次跨这么多秒 = 用户跳转了（不是连续播放）
 
 C_SEG = "#2f6fed"        # 已译：明显的主色
 C_SEG_SEL = "#1c4fd8"
@@ -638,10 +639,10 @@ class TimelinePage(QWidget):
         self.track = TimelineWidget()
         self.scroll.setWidget(self.track)
         self.track.cueClicked.connect(self._on_cue)
-        self.track.cueDoubleClicked.connect(self.cueActivated)
-        self.track.seekRequested.connect(self.seekRequested)
+        self.track.cueDoubleClicked.connect(self._on_activate)
+        self.track.seekRequested.connect(self._on_seek)
         self.track.stepRequested.connect(self._on_step)
-        self.track.playCueRequested.connect(self.cueActivated)
+        self.track.playCueRequested.connect(self._on_activate)
         self.track.playToggleRequested.connect(self.playToggleRequested)
         self.track.cueMenuRequested.connect(self.cueMenuRequested)
         self.track.zoomRequested.connect(self._zoom_at)
@@ -655,8 +656,10 @@ class TimelinePage(QWidget):
         self.btn_fit.clicked.connect(self.track.fit)
         self.btn_undo.clicked.connect(self.undoRequested)
         self.card.editRequested.connect(self._on_card_edit)
+        self.card.followRequested.connect(self._on_follow_requested)
         self.card.clear()
         self._follow = False              # 播放时才跟，暂停后视口听用户的
+        self._pinned = 0                  # 播放中点名看的那条：卡片钉住，不跟播放跑
         self._follow_saved: bool | None = None      # 拖动时暂时关掉跟随
         # 用户刚手动滚过视口：短时间内别让播放头把视口抢回去
         self._manual = QElapsedTimer()
@@ -724,15 +727,26 @@ class TimelinePage(QWidget):
         都会刷一次，此时播放头还停在 0，若跟着滚动就会把用户正在看的后半段
         一次次拽回开头（缩放之后尤其明显）。
         """
+        prev = self.track.position
         self.track.set_position(sec)
         if self.card.editing or not sync_card:
             if follow:
                 self._follow_playhead()
             return
+        if self._pinned and abs(sec - prev) > SEEK_JUMP:
+            self._unpin()                  # 拖进度条 / 跳转：别把旧的那条钉在那儿
         cue = next((c for c in self.track.cues if c.idx == self.track.current), None)
         if cue is not None:
+            if self._pinned and cue.idx != self._pinned:
+                # 用户正盯着自己点的那一条：别用播放位置把它抢回去（会来回闪）
+                self.card.set_frac(0.0)
+                if follow:
+                    self._follow_playhead()
+                return
+            if self._pinned:
+                self._unpin()              # 播放走到这一句了，自然恢复跟随
             if cue.idx != self.card._idx:
-                self.show_cue(cue.idx, reveal=False)   # 播放自己走，别把收起的浮层顶回来
+                self.show_cue(cue.idx, reveal=False, pin=False)   # 播放自己走，别把收起的浮层顶回来
             if cue.start <= sec <= cue.end + 0.2:
                 self.card.set_frac((sec - cue.start) / max(0.1, cue.end - cue.start))
             else:
@@ -741,18 +755,51 @@ class TimelinePage(QWidget):
             self._follow_playhead()
 
     def show_cue(self, idx: int, *, editing: bool = False,
-                 reveal: bool = True) -> None:
+                 reveal: bool = True, pin: bool | None = None) -> None:
         """把浮层换成这一条。reveal=True 表示这次是用户自己点名要看的。
 
         点时间轴、点表格、←/→ 都算点名，收起过的浮层要重新露出来；播放跟到
         下一句（reveal=False）不算 —— 刚点 ✕ 收掉又弹回来会很烦。
+
+        正在播放时点名别的一条，就把卡片钉在那一条上（pin=True）：不钉的话
+        下一次位置回调又把卡片换成播放中的那句，用户点了等于白点、字幕来回闪。
         """
         if reveal:
             self.card.set_muted(False)
+        if pin is None:
+            pin = reveal and self._follow      # 只有播放中才需要钉
+        if pin:
+            self._pinned = idx
+        elif reveal:
+            self._pinned = 0
+        self.card.set_pinned(bool(self._pinned) and self._pinned == idx)
         self.track.set_selected(idx)
         cue = next((c for c in self.track.cues if c.idx == idx), None)
         if cue is not None:
             self.card.set_cue(cue, editing=editing)
+
+    def _unpin(self) -> None:
+        """解除钉住：卡片重新跟着播放走（按钮 / 播到该句 / 跳转 / 暂停）。"""
+        if not self._pinned:
+            return
+        self._pinned = 0
+        self.card.set_pinned(False)
+
+    def _on_follow_requested(self) -> None:
+        self._unpin()
+        idx = self.track.current
+        if idx:
+            self.show_cue(idx, reveal=False, pin=False)
+
+    def _on_seek(self, sec: float) -> None:
+        """点轴上空白处跳转：也算"回到跟着播放"，别把旧的那条钉在那儿。"""
+        self._unpin()
+        self.seekRequested.emit(sec)
+
+    def _on_activate(self, idx: int) -> None:
+        """双击 / Enter 试听某条：主动跳过去了，不再需要钉住。"""
+        self._unpin()
+        self.cueActivated.emit(idx)
 
     def refresh(self, idx: int) -> None:
         """这一条的数据变了（重译/重识回来）：原地刷新，编辑态保持不变。"""
@@ -762,11 +809,14 @@ class TimelinePage(QWidget):
 
     def hide_card(self) -> None:
         """收起浮层（换视图 / 换任务）：正在改的那条先落盘，再清空。"""
+        self._unpin()
         self.card.end_edit(commit=True)
         self.card.clear()
 
     def follow_playhead(self, on: bool) -> None:
         self._follow = on
+        if not on:
+            self._unpin()        # 暂停了：松开钉子，下次播放重新跟着走
 
     def set_undo(self, hint: str = "") -> None:
         """有可撤销的重译/重识时才露出按钮，hint 直接当 tooltip。"""
@@ -781,6 +831,7 @@ class TimelinePage(QWidget):
         cue = next((c for c in self.track.cues if c.idx == idx), None)
         if cue is None:
             return
+        self._pinned = 0            # 编辑态自己会挡住播放跟随，钉子用不上了
         self.track.set_selected(idx)
         self.card.begin_edit(cue)
         self.cueSelected.emit(idx)
@@ -874,6 +925,8 @@ class TimelinePage(QWidget):
         """
         if not self._follow:
             return
+        if self._pinned:
+            return                     # 用户正盯着点开的那条：视口别自己跑
         bar = self.scroll.horizontalScrollBar()
         if bar.maximum() <= 0:
             return
@@ -891,6 +944,8 @@ class TimelinePage(QWidget):
 
     def show_playhead(self) -> None:
         """开始播放时用一次：只在播放头看不见时才滚过去，否则一按播放就跳。"""
+        if self._pinned:
+            return                     # 钉住某条时别把用户看的这一段滚走
         bar = self.scroll.horizontalScrollBar()
         if bar.maximum() <= 0:
             return

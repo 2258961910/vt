@@ -57,6 +57,8 @@ QPushButton#OvPrimary:hover {{ background: #2a63d4; }}
 QPushButton#OvPrimary:disabled {{ background: rgba(47,111,237,90); border-color: transparent; }}
 QPushButton#OvClose {{ color: {DIM}; border: none; background: transparent; padding: 0 4px; }}
 QPushButton#OvClose:hover {{ color: #ffffff; background: rgba(255,255,255,26); border-radius: 5px; }}
+QPushButton#OvFollow {{ color: #86b6ff; border: none; background: transparent; padding: 0 2px; }}
+QPushButton#OvFollow:hover {{ color: #ffffff; }}
 """
 
 
@@ -79,6 +81,7 @@ class CueOverlay(QWidget):
     resegmentRequested = pyqtSignal(int)
     editRequested = pyqtSignal(int)            # 跟随模式下点卡片：打开这一段来改
     closed = pyqtSignal()
+    followRequested = pyqtSignal()             # 点「跟随播放」：别盯着选中的那条，回到播放位置
     geometryDirty = pyqtSignal()               # 高度变了：让播放器重新摆一下
 
     def __init__(self, parent=None):
@@ -92,6 +95,7 @@ class CueOverlay(QWidget):
         self._dirty = False
         self._loading = False
         self._muted = False        # 用户手动收起过：别让播放位置又把它弹出来
+        self._pinned = False       # 播放中点开了别的一条：卡片钉住，不跟着播放跑
         self._frac = 0.0
         self._src_raw = ""
         self._tr_raw = ""
@@ -124,6 +128,14 @@ class CueOverlay(QWidget):
         self.tip = QLabel("点这里或时间轴上的语音段可编辑")
         self.tip.setObjectName("OvTip")
         self.tip.setFont(self._f_cap)
+        # 钉住别的一条时露出这个：一键回到"跟着播放走"
+        self.btn_follow = QPushButton("跟随播放")
+        self.btn_follow.setObjectName("OvFollow")
+        self.btn_follow.setFont(self._f_cap)
+        self.btn_follow.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_follow.setToolTip("回到正在播放的那一句")
+        self.btn_follow.clicked.connect(self.followRequested.emit)
+        self.btn_follow.hide()
         self.btn_close = QPushButton("✕")
         self.btn_close.setObjectName("OvClose")
         self.btn_close.setFixedSize(ui_px(20), ui_px(18))
@@ -133,6 +145,7 @@ class CueOverlay(QWidget):
         head.addWidget(self.when)
         head.addWidget(self.state)
         head.addStretch(1)
+        head.addWidget(self.btn_follow)
         head.addWidget(self.tip)
         head.addWidget(self.btn_close)
         root.addLayout(head)
@@ -270,6 +283,8 @@ class CueOverlay(QWidget):
         self._editing = False
         self._dirty = False
         self._muted = False
+        self._pinned = False
+        self.btn_follow.hide()
         self._frac = 0.0
         self._src_raw = ""
         self._tr_raw = ""
@@ -291,6 +306,7 @@ class CueOverlay(QWidget):
 
     def begin_edit(self, cue) -> None:
         self._muted = False
+        self.set_pinned(False)          # 编辑时不再钉住：改完就回到跟随
         self.set_cue(cue, editing=True)
         self.ed_tr.setFocus()
         self.ed_tr.selectAll()
@@ -326,11 +342,23 @@ class CueOverlay(QWidget):
             self.show()
             self.geometryDirty.emit()
 
+    def set_pinned(self, on: bool = True) -> None:
+        """播放中点开了别的一条：卡片钉在那一条上，播放自己走也不换。
+
+        钉住时露出「跟随播放」，点它（或播放真的走到这一句）就解除，见
+        ``TimelinePage``。
+        """
+        self._pinned = bool(on)
+        self.btn_follow.setVisible(self._pinned and not self._editing)
+        self.tip.setVisible(not self._pinned and not self._editing)
+        self.geometryDirty.emit()
+
     def _apply_mode(self, editing: bool) -> None:
         self._editing = editing
         self._edit.setVisible(editing)
         self._follow.setVisible(not editing)
-        self.tip.setVisible(not editing)
+        self.tip.setVisible(not editing and not self._pinned)
+        self.btn_follow.setVisible(not editing and self._pinned)
         self.btn_close.setVisible(True)
         # 跟随模式下整张卡片就是个"改这一条"的按钮，给个手型光标提示能点
         self.setCursor(Qt.CursorShape.ArrowCursor if editing
