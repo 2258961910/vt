@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PyQt6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
                              QPushButton, QSizePolicy, QVBoxLayout, QWidget)
@@ -178,6 +178,7 @@ class CueOverlay(QWidget):
             ed.setFont(self._f_src)
             ed.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             ed.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            ed.installEventFilter(self)      # 输入框会自己吃掉 Esc，见 eventFilter
         for cap_text, ed in (("ASR", self.ed_src), ("译文", self.ed_tr)):
             line = QHBoxLayout()
             line.setSpacing(8)
@@ -418,6 +419,19 @@ class CueOverlay(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._elide()
+
+    def eventFilter(self, obj, event) -> bool:
+        """输入框里的 Esc 收不到：QPlainTextEdit 把键事件吃掉，不会冒到父控件。
+
+        Ctrl+S / Ctrl+Enter 能冒上去（文本控件不处理它们），Esc 不行，只能在这里补。
+        """
+        if (self._editing
+                and obj in (self.ed_src, self.ed_tr)
+                and event.type() == QEvent.Type.KeyPress
+                and event.key() == Qt.Key.Key_Escape):
+            self._on_close()
+            return True
+        return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape and self._editing:
