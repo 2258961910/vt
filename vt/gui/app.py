@@ -1324,6 +1324,8 @@ class MainWindow(QMainWindow):
         self.player.set_play_label(playing)
         # 只在播放时让视口跟着播放头走；暂停后用户翻到哪里就停在哪里
         self.tl_page.follow_playhead(playing)
+        if playing:
+            self.tl_page.show_playhead()      # 看不见播放头才滚过去，看得见就别动
         if not playing:
             self._playing_idx = None      # 暂停后就别再抢选中行
             # 单句播完（窗口已解除）才退出试听态；seek 引起的瞬时暂停不算

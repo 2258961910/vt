@@ -65,16 +65,62 @@ class RefreshKeepsViewportTest(unittest.TestCase):
         # 锚点那一秒仍停在视口里的同一处
         self.assertAlmostEqual(p.track.x_of(anchor) - bar.value(), 300, delta=2)
 
-    def test_position_with_follow_still_scrolls_when_playing(self) -> None:
+    def test_playhead_outside_viewport_is_not_pulled_back(self) -> None:
+        """播放中把视口滚到别处：播放头在视口外就不该被拽回来。"""
         p = page()
-        p.follow_playhead(True)               # 播放中
+        p.follow_playhead(True)
         bar = p.scroll.horizontalScrollBar()
-        far = 55.0                            # 视口在后面看不到的远处
-        p.set_position(far, follow=True)
+        before = bar.value()
+        p.set_position(55.0, follow=True)     # 视口在 20~37 秒处
         _app.processEvents()
-        x = p.track.x_of(far)
+        self.assertEqual(bar.value(), before)
+
+    def test_show_playhead_scrolls_only_when_offscreen(self) -> None:
+        p = page()
+        bar = p.scroll.horizontalScrollBar()
+        p.set_position(55.0, follow=False)
+        _app.processEvents()
+        p.show_playhead()                     # 开始播放：看不见才滚过去
+        _app.processEvents()
+        view = p.scroll.viewport().width()
+        x = p.track.x_of(55.0)
         self.assertLessEqual(bar.value(), x)
-        self.assertGreaterEqual(bar.value() + p.scroll.viewport().width(), x)
+        self.assertGreaterEqual(bar.value() + view, x)
+
+        kept = bar.value()
+        p.set_position(p.track.sec_at(bar.value() + 100), follow=False)
+        p.show_playhead()                     # 已经看得见：别动
+        _app.processEvents()
+        self.assertEqual(bar.value(), kept)
+
+    def test_edge_follow_still_pushes(self) -> None:
+        """播放头正常推进到右边缘时还是要跟着滚，否则会自己滑出屏幕。"""
+        p = page()
+        p.follow_playhead(True)
+        bar = p.scroll.horizontalScrollBar()
+        bar.setValue(0)
+        view = p.scroll.viewport().width()
+        p.set_position(p.track.sec_at(view - 30))
+        _app.processEvents()
+        self.assertGreater(bar.value(), 0)
+
+    def test_manual_pan_holds_off_follow_for_a_moment(self) -> None:
+        """刚滚过滚轮/滚动条时，播放头别立刻把视口抢回去。"""
+        p = page()
+        p.follow_playhead(True)
+        bar = p.scroll.horizontalScrollBar()
+        bar.setValue(0)
+        view = p.scroll.viewport().width()
+        sec = p.track.sec_at(view - 30)
+        p._pan(0)                              # 模拟用户滚了一下
+        p.set_position(sec)
+        _app.processEvents()
+        self.assertEqual(bar.value(), 0)
+
+        p._manual.invalidate()                 # 冷却结束：恢复贴边跟随
+        p.set_position(sec)
+        _app.processEvents()
+        self.assertGreater(bar.value(), 0)
 
     def test_paused_position_does_not_scroll(self) -> None:
         p = page()                            # 默认暂停 → 不跟随

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import bisect
 
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import (QElapsedTimer, QPoint, QPointF, QRectF, Qt, QTimer,
+                          pyqtSignal)
 from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF)
 from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QScrollArea,
                              QSizePolicy, QVBoxLayout, QWidget)
@@ -619,6 +620,10 @@ class TimelinePage(QWidget):
         self.card.clear()
         self._follow = False              # 播放时才跟，暂停后视口听用户的
         self._follow_saved: bool | None = None      # 拖动时暂时关掉跟随
+        # 用户刚手动滚过视口：短时间内别让播放头把视口抢回去
+        self._manual = QElapsedTimer()
+        self.scroll.horizontalScrollBar().actionTriggered.connect(
+            lambda _a: self._manual.restart())      # 拖滚动条/滚轮（程序 setValue 不触发）
 
     # ---------------- 对外 ----------------
 
@@ -783,6 +788,7 @@ class TimelinePage(QWidget):
     def _pan(self, dx: int) -> None:
         bar = self.scroll.horizontalScrollBar()
         bar.setValue(max(0, min(bar.maximum(), bar.value() + dx)))
+        self._manual.restart()        # 用户自己滚的，别让播放头立刻抢回来
 
     def _drag_started(self, idx: int) -> None:
         """拖动期间别让播放头把视口滚走，否则手感会漂。"""
@@ -818,19 +824,39 @@ class TimelinePage(QWidget):
         bar.setValue(max(0, min(bar.maximum(), int(self.track.x_of(sec) - view * 0.25))))
 
     def _follow_playhead(self) -> None:
-        """播放头跑出视口就滚过去，别让人手动追。"""
+        """播放头在视口里、快到边缘时才轻推一格。
+
+        跑到视口外就完全不动作：那是用户自己滚去看别处了，硬把播放头拽回
+        视口反而会打断他正在看的段落（翻译、校对时最常见的操作）。
+        """
         if not self._follow:
             return
-        x = self.track.x_of(self.track.position)
         bar = self.scroll.horizontalScrollBar()
         if bar.maximum() <= 0:
             return
+        if self._manual.isValid() and self._manual.elapsed() < 800:
+            return                     # 刚手动滚过：先让手指头说话
         view = self.scroll.viewport().width()
+        x = self.track.x_of(self.track.position)
         left, right = bar.value(), bar.value() + view
+        if x < left or x > right:
+            return                     # 不在视口内：不强行拉回来
         if x < left + 40:
             bar.setValue(max(0, int(x - view * 0.25)))
         elif x > right - 60:
             bar.setValue(min(bar.maximum(), int(x - view * 0.4)))
+
+    def show_playhead(self) -> None:
+        """开始播放时用一次：只在播放头看不见时才滚过去，否则一按播放就跳。"""
+        bar = self.scroll.horizontalScrollBar()
+        if bar.maximum() <= 0:
+            return
+        self._manual.invalidate()
+        view = self.scroll.viewport().width()
+        x = self.track.x_of(self.track.position)
+        if bar.value() <= x <= bar.value() + view:
+            return
+        bar.setValue(max(0, min(bar.maximum(), int(x - view * 0.3))))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
