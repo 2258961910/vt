@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,37 @@ def cuda_tag(raw: str) -> str:
 
 def label_of(channel: str) -> str:
     return "CPU 版" if channel == "cpu" else f"CUDA {channel[2:]}"
+
+
+# 驱动能支持到哪一档，就装哪一档的轮子；顺序从新到旧
+CHANNEL_LADDER = [("12.8", "cu128"), ("12.6", "cu126"), ("12.4", "cu124"),
+                  ("12.1", "cu121"), ("11.8", "cu118")]
+
+
+def _driver_cuda() -> str:
+    """nvidia-smi 报的 "CUDA Version: 13.0" → "13.0"；拿不到返回空串。"""
+    try:
+        proc = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    # 新版驱动写 "CUDA UMD Version: 13.4"，老版本写 "CUDA Version: 12.4"
+    m = re.search(r"CUDA(?: UMD)? Version:\s*([0-9]+(?:\.[0-9]+)?)", proc.stdout or "")
+    return m.group(1) if m else ""
+
+
+def pick_channel(driver: str) -> str:
+    """按驱动版本挑一个存在的轮子档位；驱动很新也只用 cu128（够用且验证过）。"""
+    if not driver:
+        return cuda_tag(DEFAULT_CUDA)
+    try:
+        major, _, minor = driver.partition(".")
+        dv = float(f"{int(major)}.{int(minor or 0)}")
+    except ValueError:
+        return cuda_tag(DEFAULT_CUDA)
+    for need, tag in CHANNEL_LADDER:
+        if dv >= float(need):
+            return tag
+    return "cu118"
 
 
 def say(msg: str = "") -> None:
@@ -178,7 +210,7 @@ def _install_requirements(mirror: bool, check_only: bool) -> int:
     return 0
 
 
-def _verify() -> int:
+def _verify(channel: str) -> int:
     head("验证")
     code = (
         "import importlib.metadata as md\n"
@@ -195,6 +227,14 @@ def _verify() -> int:
     rc = subprocess.call([str(VENV_PY), "-c", code])
     if rc != 0:
         return fail("环境装完了但导入失败，把上面的报错发出来看看。")
+    if channel != "cpu":
+        probe = subprocess.run([str(VENV_PY), "-c",
+                                "import torch; print(1 if torch.cuda.is_available() else 0)"],
+                               capture_output=True, text=True)
+        if (probe.stdout or "").strip() != "1":
+            say("\n[提示] 装了 CUDA 版 torch，但这台机器用不上 CUDA（驱动太旧或显卡不支持）。")
+            say("       识别会退回 CPU，large-v3 会非常慢。可以：")
+            say("       · 升级 NVIDIA 驱动后重跑；或 · 换 medium 模型；或 · 重装成 --cpu。")
     return 0
 
 
@@ -231,18 +271,20 @@ def main() -> int:
                     "装新版本后再跑（项目用了标准库 tomllib）。")
 
     gpu = _gpu_name()
+    driver = _driver_cuda() if gpu else ""
     if args.cpu:
         channel = "cpu"
     elif args.cuda:
         channel = "cpu" if args.cuda.lower() == "cpu" else cuda_tag(args.cuda)
     else:
-        channel = cuda_tag(DEFAULT_CUDA) if gpu else "cpu"
+        channel = pick_channel(driver) if gpu else "cpu"
 
     head("计划")
     say(f"项目目录 : {ROOT}")
     say(f"引导解释器 : {sys.executable} ({sys.version.split()[0]})")
     say(f"虚拟环境 : {VENV}")
-    say(f"显卡     : {gpu or '没检测到 NVIDIA 卡'}")
+    say(f"显卡     : {gpu or '没检测到 NVIDIA 卡'}"
+        + (f"（驱动支持 CUDA {driver}）" if driver else ""))
     say(f"torch    : {label_of(channel)}")
 
     rc = _ensure_venv(args.check)
@@ -258,7 +300,7 @@ def main() -> int:
     if args.check:
         say("\n(--check 只打印计划，什么都没装)")
         return 0
-    rc = _verify()
+    rc = _verify(channel)
     if rc:
         return rc
     _report_ffmpeg()
