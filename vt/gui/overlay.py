@@ -128,7 +128,7 @@ class CueOverlay(QWidget):
         self.btn_close.setObjectName("OvClose")
         self.btn_close.setFixedSize(ui_px(20), ui_px(18))
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_close.setToolTip("收起（Esc）")
+        self.btn_close.setToolTip("收起；点任意一段或按 ←/→ 再打开")
         head.addWidget(self.tag)
         head.addWidget(self.when)
         head.addWidget(self.state)
@@ -311,6 +311,21 @@ class CueOverlay(QWidget):
         self.btn_save.setEnabled(not busy)
         self.hint.setText(note or "改完按 Ctrl+S / 点保存")
 
+    def set_muted(self, on: bool = True) -> None:
+        """收起浮层（跟随模式下点 ✕）。
+
+        收起后连"播放跟到下一句"都不再冒出来 —— 否则刚收掉又弹回，等于没关。
+        只有明确选中某一条（点时间轴、点表格、←/→）才重新露出来，那条路径走
+        ``TimelinePage.show_cue(reveal=True)``。
+        """
+        self._muted = bool(on)
+        if self._muted:
+            self.hide()
+            return
+        if self._idx and not self._editing:
+            self.show()
+            self.geometryDirty.emit()
+
     def _apply_mode(self, editing: bool) -> None:
         self._editing = editing
         self._edit.setVisible(editing)
@@ -395,9 +410,8 @@ class CueOverlay(QWidget):
         if self._editing:
             self.end_edit()
         else:
-            # 跟随模式下的 ✕：先收起来，别挡画面；点下一段还会回来
-            self._muted = True
-            self.hide()
+            # 跟随模式下的 ✕：先收起来，别挡画面；再明确选中哪一条就回来
+            self.set_muted(True)
         self.closed.emit()
 
     # ---------------- 绘制 ----------------

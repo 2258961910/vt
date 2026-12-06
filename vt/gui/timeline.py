@@ -732,7 +732,7 @@ class TimelinePage(QWidget):
         cue = next((c for c in self.track.cues if c.idx == self.track.current), None)
         if cue is not None:
             if cue.idx != self.card._idx:
-                self.show_cue(cue.idx)
+                self.show_cue(cue.idx, reveal=False)   # 播放自己走，别把收起的浮层顶回来
             if cue.start <= sec <= cue.end + 0.2:
                 self.card.set_frac((sec - cue.start) / max(0.1, cue.end - cue.start))
             else:
@@ -740,7 +740,15 @@ class TimelinePage(QWidget):
         if follow:
             self._follow_playhead()
 
-    def show_cue(self, idx: int, *, editing: bool = False) -> None:
+    def show_cue(self, idx: int, *, editing: bool = False,
+                 reveal: bool = True) -> None:
+        """把浮层换成这一条。reveal=True 表示这次是用户自己点名要看的。
+
+        点时间轴、点表格、←/→ 都算点名，收起过的浮层要重新露出来；播放跟到
+        下一句（reveal=False）不算 —— 刚点 ✕ 收掉又弹回来会很烦。
+        """
+        if reveal:
+            self.card.set_muted(False)
         self.track.set_selected(idx)
         cue = next((c for c in self.track.cues if c.idx == idx), None)
         if cue is not None:
@@ -850,7 +858,7 @@ class TimelinePage(QWidget):
         # 收起编辑面板，回到"跟随播放"的只读状态
         idx = self.track.selected or self.track.current
         if idx:
-            self.show_cue(idx)
+            self.show_cue(idx, reveal=False)   # 刚收起来的，别再自己弹回去
         self.track.setFocus()        # Esc 收起后焦点还给轴，←/→ 能立刻接着用
 
     def _scroll_to(self, sec: float) -> None:
