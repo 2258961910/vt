@@ -1,16 +1,19 @@
-# 运行时依赖（装了就能跑；不需要 torch 也照样装得上，但没 GPU 会很慢）
-# 安装请用 setup.bat / python tools/bootstrap.py：它会先按显卡选 torch 的
-# CUDA/CPU 版本，再装这里的包，顺序不能反。
+# Runtime deps. Nothing here needs torch to install; without a GPU it just runs slow.
+# Always install via setup.bat / python tools/bootstrap.py: it picks the right
+# torch build (CUDA or CPU) first, then installs the packages below. Order matters.
+#
+# Keep this file pure ASCII. pip decodes requirements using the system locale,
+# which is GBK on zh-CN Windows, so any non-ASCII byte here crashes the install.
 
-# 界面（PyQt6 只用 QtCore/QtGui/QtWidgets）
+# GUI (only QtCore / QtGui / QtWidgets are used)
 PyQt6>=6.6,<7
 
-# 语音识别。ctranslate2 / tokenizers / onnxruntime / av / tqdm 由它自动带上
+# Speech recognition. Pulls in ctranslate2 / tokenizers / onnxruntime / av / tqdm
 faster-whisper>=1.1,<2
 
-# 识别 worker 探活时会 import torch；NVIDIA 机器由 bootstrap 装 CUDA 版，
-# 没显卡时装 PyPI 的 CPU 版（能跑，只是 large-v3 慢得多）
+# The ASR worker imports torch when probing. bootstrap installs the CUDA build on
+# NVIDIA machines, and the PyPI CPU build otherwise (works, just much slower with large-v3).
 torch>=2.4,<3
 
-# worker 里直接用 numpy 读 16k PCM，绕开 av 解码
+# The worker reads 16k PCM directly with numpy, skipping av's decoder
 numpy>=1.26,<3

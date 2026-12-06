@@ -191,11 +191,38 @@ def _install_torch(channel: str, force: bool, mirror: bool, check_only: bool) ->
     return 0
 
 
+def _ascii_requirements() -> Path:
+    """给 pip 一个纯 ASCII 的 requirements 副本。
+
+    pip 用系统 locale 解码 requirements 文件，中文 Windows 上是 GBK，
+    文件里只要有一个中文字节就直接 UnicodeDecodeError 崩掉。这里按 UTF-8
+    读源文件、剥掉注释，另写一份 ASCII 副本；依赖行本身含非 ASCII 则报错。
+    """
+    try:
+        text = REQUIREMENTS.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        text = REQUIREMENTS.read_text(encoding="utf-8", errors="replace")
+    lines = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if not line.isascii():
+            fail(f"{REQUIREMENTS.name} 的依赖行含非 ASCII 字符：{raw.strip()!r}")
+            raise SystemExit(1)
+        lines.append(line)
+    tmp = ROOT / ".work" / "requirements.ascii.txt"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_text("\n".join(lines) + "\n", encoding="ascii")
+    return tmp
+
+
 def _install_requirements(mirror: bool, check_only: bool) -> int:
     if not REQUIREMENTS.exists():
         return fail(f"缺少 {REQUIREMENTS.name}，仓库不完整。")
+    req = _ascii_requirements()
     cmd = [str(VENV_PY), "-m", "pip", "install", "--disable-pip-version-check",
-           "-r", str(REQUIREMENTS)]
+           "-r", str(req)]
     if mirror:
         cmd += ["--index-url", MIRROR]
     if check_only:
@@ -206,7 +233,7 @@ def _install_requirements(mirror: bool, check_only: bool) -> int:
     head("安装 requirements.txt")
     rc = _run(cmd, "安装依赖")
     if rc != 0:
-        return fail("依赖安装失败。国内网络可加 --mirror 重试。")
+        return fail("依赖安装失败。先看上面是哪一步报错；国内网络慢可加 --mirror。")
     return 0
 
 
