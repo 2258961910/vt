@@ -793,17 +793,14 @@ class TimelinePage(QWidget):
     def _on_cue(self, idx: int) -> None:
         """单击语音段：只选中、把浮层换成这一条。不播放，也不进编辑。
 
+        缩放和视口一律不动：点在哪儿就停在哪儿，不会突然放大或滚到这句。
+        想放大用滚轮（Ctrl 以光标为锚），想定位用双击或 Enter 试听。
         焦点留在轴上，接着按 Enter 试听、空格播放 —— 以前点一下就把焦点送进
         文本框，接着按空格会把空格敲进原文里。
         """
         cue = next((c for c in self.track.cues if c.idx == idx), None)
         if cue is None:
             return
-        if self.track.pps < 30:
-            # 全览时一句只有十几像素，点了就放大到能读清原文，再滚过去
-            span = max(0.6, cue.end - cue.start)
-            self.track.set_pps(max(self.track.pps, 96.0 / span))
-            self._scroll_to(cue.start)
         self.show_cue(idx)
         self.track.setFocus()
         self.cueSelected.emit(idx)
