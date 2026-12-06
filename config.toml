@@ -73,9 +73,9 @@ output_dir = "auto"
 
 [asr]
 engine = "faster_whisper"
-# 关键：指向装了 torch + faster-whisper 的解释器。留空则用当前 python。
-# 本机现成可用的是 LiveTranslate 的 venv（torch cu128 + faster-whisper 2.11）
-python = "D:/Program Files/LiveTranslate-portable-v2026.08.17.1/LiveTranslate/.venv/Scripts/python.exe"
+# 装了 torch + faster-whisper 的解释器；留空 = 用当前 python（run_gui.bat 起的 .venv 就够）
+# 想用别的解释器（比如现成的 LiveTranslate venv）就把路径写在这，或写进 config.local.toml
+python = ""
 # large-v3（准确）/ medium（快）。large-v3-turbo 更快但要另外下载
 model = "large-v3"
 device = "cuda"
@@ -105,8 +105,9 @@ vad_hard_gap = 1800
 # 孤立语音段短于此值就忽略（秒）
 chunk_min_sec = 0.6
 beam_size = 5
-# 已缓存的 HuggingFace 模型目录；留空则用默认缓存（会尝试联网下载）
-hf_home = "D:/Program Files/LiveTranslate-portable-v2026.08.17.1/LiveTranslate/models/huggingface"
+# 已缓存的 HuggingFace 模型目录；留空 = 用默认缓存 ~/.cache/huggingface
+# 想复用已有模型（免得重下 3 GB）就在这里或 config.local.toml 里写绝对路径
+hf_home = ""
 
 [subtitle]
 # 单条字幕最长显示秒数（超了会被拆开）

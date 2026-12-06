@@ -1,0 +1,270 @@
+#!/usr/bin/env python
+"""把运行环境一次装好：建 .venv → 装 torch（按显卡选 CUDA/CPU）→ 装 requirements.txt。
+
+装完 run_gui.bat 会直接用 .venv，不用再管环境。
+
+    python tools/bootstrap.py               # 自动：有 NVIDIA 卡就装 CUDA 版
+    python tools/bootstrap.py --cpu         # 强制 CPU 版（没显卡，或先跑起来看看）
+    python tools/bootstrap.py --cuda 121    # 指定 CUDA 版本
+    python tools/bootstrap.py --check       # 只打印计划，不装任何东西
+    python tools/bootstrap.py --force-torch # 重装 torch（例如 CPU 版换 CUDA 版）
+    python tools/bootstrap.py --mirror      # 依赖走清华源（国内网络）
+
+需要 Python 3.11+（代码用了标准库 tomllib）。FFmpeg 不在这里装，见结束时的提示。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+VENV = ROOT / ".venv"
+IS_WIN = os.name == "nt"
+VENV_PY = VENV / ("Scripts/python.exe" if IS_WIN else "bin/python")
+REQUIREMENTS = ROOT / "requirements.txt"
+
+TORCH_INDEX = "https://download.pytorch.org/whl/{channel}"
+DEFAULT_CUDA = "128"          # 与本项目验证过的 torch 2.11+cu128 对齐
+MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
+
+
+def cuda_tag(raw: str) -> str:
+    """'128' / 'cu128' / '12.8' → 'cu128'。"""
+    v = raw.strip().lower().replace("cu", "").replace(".", "").replace(" ", "")
+    return f"cu{v or DEFAULT_CUDA}"
+
+
+def label_of(channel: str) -> str:
+    return "CPU 版" if channel == "cpu" else f"CUDA {channel[2:]}"
+
+
+def say(msg: str = "") -> None:
+    print(msg, flush=True)
+
+
+def head(title: str) -> None:
+    say(f"\n== {title}")
+
+
+def fail(msg: str, code: int = 1) -> int:
+    say(f"\n[失败] {msg}")
+    return code
+
+
+def _venv_python_works() -> bool:
+    if not VENV_PY.exists():
+        return False
+    proc = subprocess.run([str(VENV_PY), "-c", "import sys; print(sys.version.split()[0])"],
+                          capture_output=True, text=True)
+    return proc.returncode == 0
+
+
+def _gpu_name() -> str:
+    """有 NVIDIA 卡就返回型号，没有返回空串。"""
+    if not shutil.which("nvidia-smi"):
+        return ""
+    try:
+        proc = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                              capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    names = [n.strip() for n in (proc.stdout or "").splitlines() if n.strip()]
+    return names[0] if names else ""
+
+
+def _torch_state() -> tuple[bool, str]:
+    """返回 (是否已装, 一句话描述)。"""
+    if not _venv_python_works():
+        return False, "未创建虚拟环境"
+    code = ("import torch;"
+            "print(torch.__version__ + (' | CUDA ' + torch.version.cuda if torch.version.cuda else ' | CPU 版'))")
+    proc = subprocess.run([str(VENV_PY), "-c", code], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return False, "未安装"
+    return True, (proc.stdout or "").strip() or "已安装"
+
+
+def _run(cmd: list[str], what: str) -> int:
+    say(f"\n$ {' '.join(cmd)}")
+    try:
+        return subprocess.call(cmd)
+    except KeyboardInterrupt:
+        say(f"\n[中断] {what} 没做完，重跑本脚本会接着装。")
+        return 130
+
+
+def _ensure_venv(check_only: bool) -> int:
+    if _venv_python_works():
+        say(f"虚拟环境已就绪: {VENV}")
+        return 0
+    if check_only:
+        say(f"虚拟环境: 需要新建 {VENV}（用 {sys.executable}）")
+        return 0
+    head("创建虚拟环境 .venv")
+    if VENV.exists():
+        # 半成品（上次中断留下的）：只当可执行文件真的能用才保留
+        say(f"{VENV} 存在但不可用，重建")
+        shutil.rmtree(VENV, ignore_errors=True)
+    rc = _run([sys.executable, "-m", "venv", str(VENV)], "创建虚拟环境")
+    if rc != 0 or not VENV_PY.exists():
+        return fail("创建虚拟环境失败。确认 base Python 自带了 venv/ensurepip，"
+                    "或手动执行: python -m venv .venv")
+    # venv 自带 pip；极少数精简版 Python 没有，补一次 ensurepip
+    probe = subprocess.run([str(VENV_PY), "-m", "pip", "--version"], capture_output=True, text=True)
+    if probe.returncode != 0:
+        say("venv 里没有 pip，尝试 ensurepip 补上…")
+        fix = _run([str(VENV_PY), "-m", "ensurepip", "--upgrade"], "补 pip")
+        if fix != 0:
+            return fail("虚拟环境里装不上 pip，请换用 python.org 的官方安装包重试。")
+    return 0
+
+
+def _install_torch(channel: str, force: bool, mirror: bool, check_only: bool) -> int:
+    installed, desc = _torch_state()
+    if installed and not force:
+        say(f"torch: {desc}")
+        if channel != "cpu" and "CUDA" not in desc:
+            say("       ↑ 这是 CPU 版，有显卡的话建议 --force-torch 换成 CUDA 版（识别快十几倍）")
+        return 0
+    if channel == "cpu":
+        cmd = [str(VENV_PY), "-m", "pip", "install", "--disable-pip-version-check",
+               "torch>=2.4,<3"]
+        if mirror:
+            cmd += ["--index-url", MIRROR]
+    else:
+        cmd = [str(VENV_PY), "-m", "pip", "install", "--disable-pip-version-check",
+               "torch>=2.4,<3", "--index-url", TORCH_INDEX.format(channel=channel)]
+    if force:
+        cmd.append("--force-reinstall")
+    if check_only:
+        say(f"torch: 将安装 {label_of(channel)}")
+        say(f"        $ {' '.join(cmd)}")
+        return 0
+
+    head(f"安装 torch（{label_of(channel)}，几百 MB 到 2 GB）")
+    say("这一步最慢，网速差的时候可能要十几分钟，中断了重跑会续上。")
+    rc = _run(cmd, "安装 torch")
+    if rc != 0:
+        if channel != "cpu":
+            return fail("CUDA 版 torch 装不上（这个 CUDA 版本可能没有对应轮子）。"
+                        f"可以先跑: python tools/bootstrap.py --cpu")
+        return fail("torch 装失败，检查网络或加 --mirror。")
+    return 0
+
+
+def _install_requirements(mirror: bool, check_only: bool) -> int:
+    if not REQUIREMENTS.exists():
+        return fail(f"缺少 {REQUIREMENTS.name}，仓库不完整。")
+    cmd = [str(VENV_PY), "-m", "pip", "install", "--disable-pip-version-check",
+           "-r", str(REQUIREMENTS)]
+    if mirror:
+        cmd += ["--index-url", MIRROR]
+    if check_only:
+        say(f"依赖: 将安装 {REQUIREMENTS.name}")
+        say(f"      $ {' '.join(cmd)}")
+        return 0
+
+    head("安装 requirements.txt")
+    rc = _run(cmd, "安装依赖")
+    if rc != 0:
+        return fail("依赖安装失败。国内网络可加 --mirror 重试。")
+    return 0
+
+
+def _verify() -> int:
+    head("验证")
+    code = (
+        "import importlib.metadata as md\n"
+        "import PyQt6.QtWidgets, faster_whisper, numpy, torch\n"
+        "def v(n):\n"
+        "    try: return md.version(n)\n"
+        "    except Exception: return '?'\n"
+        "print(f'PyQt6        {v(\"PyQt6\")}')\n"
+        "print(f'faster-whisper {v(\"faster-whisper\")}')\n"
+        "print(f'numpy        {v(\"numpy\")}')\n"
+        "print(f'torch        {torch.__version__}  cuda={torch.cuda.is_available()}'\n"
+        "      + (f' ({torch.cuda.get_device_name(0)})' if torch.cuda.is_available() else ''))\n"
+    )
+    rc = subprocess.call([str(VENV_PY), "-c", code])
+    if rc != 0:
+        return fail("环境装完了但导入失败，把上面的报错发出来看看。")
+    return 0
+
+
+def _report_ffmpeg() -> None:
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        return
+    head("还缺 FFmpeg")
+    say("抽音轨靠 ffmpeg/ffprobe，它们不在 PATH 里。二选一：")
+    say("  · winget install Gyan.FFmpeg      （装完重开终端）")
+    say("  · 或下载后把 ffmpeg.exe 路径写进 config.toml 的 [media] ffmpeg / ffprobe")
+
+
+def _next_steps() -> None:
+    head("下一步")
+    say("  GUI :  run_gui.bat")
+    say("  CLI :  .venv\\Scripts\\python -m vt run 视频.mp4" if IS_WIN
+        else "  CLI :  .venv/bin/python -m vt run 视频.mp4")
+    say("  翻译需要 OpenAI 兼容接口（ollama / LM Studio / 云端 API），在 config.toml 的 [translate] 配。")
+    say("  首次识别会下载 whisper 模型（large-v3 约 3 GB），之后走缓存。")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="准备 .venv 与运行依赖")
+    ap.add_argument("--cpu", action="store_true", help="强制装 CPU 版 torch")
+    ap.add_argument("--cuda", default="", help=f"指定 CUDA 版本（默认 {DEFAULT_CUDA}）")
+    ap.add_argument("--check", action="store_true", help="只打印计划，不安装")
+    ap.add_argument("--force-torch", action="store_true", help="重装 torch")
+    ap.add_argument("--mirror", action="store_true", help="pip 依赖走清华源")
+    ap.add_argument("--skip-torch", action="store_true", help="跳过 torch（已有可用环境时用）")
+    args = ap.parse_args()
+
+    if sys.version_info < (3, 11):
+        return fail(f"需要 Python 3.11+，当前是 {sys.version.split()[0]}。"
+                    "装新版本后再跑（项目用了标准库 tomllib）。")
+
+    gpu = _gpu_name()
+    if args.cpu:
+        channel = "cpu"
+    elif args.cuda:
+        channel = "cpu" if args.cuda.lower() == "cpu" else cuda_tag(args.cuda)
+    else:
+        channel = cuda_tag(DEFAULT_CUDA) if gpu else "cpu"
+
+    head("计划")
+    say(f"项目目录 : {ROOT}")
+    say(f"引导解释器 : {sys.executable} ({sys.version.split()[0]})")
+    say(f"虚拟环境 : {VENV}")
+    say(f"显卡     : {gpu or '没检测到 NVIDIA 卡'}")
+    say(f"torch    : {label_of(channel)}")
+
+    rc = _ensure_venv(args.check)
+    if rc:
+        return rc
+    if not args.skip_torch:
+        rc = _install_torch(channel, args.force_torch, args.mirror, args.check)
+        if rc:
+            return rc
+    rc = _install_requirements(args.mirror, args.check)
+    if rc:
+        return rc
+    if args.check:
+        say("\n(--check 只打印计划，什么都没装)")
+        return 0
+    rc = _verify()
+    if rc:
+        return rc
+    _report_ffmpeg()
+    _next_steps()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

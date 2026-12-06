@@ -62,6 +62,10 @@ def save_local(cfg: AppConfig, path: Path) -> None:
         f"device = {_toml_value(a.device)}",
         f"compute_type = {_toml_value(a.compute_type)}",
         f"vad_threshold = {_toml_value(float(a.vad_threshold))}",
+        # 界面里改不了、但可能手写在 config.local.toml 里的两条：保存时原样带回去，
+        # 否则点一次"确定"就会丢，模型缓存路径一丢就得重新下 3 GB
+        f"python = {_toml_value(a.python or '')}",
+        f"hf_home = {_toml_value(a.hf_home or '')}",
         "",
         "[media]",
         f"output_dir = {_toml_value(cfg.media.output_dir or 'auto')}",
