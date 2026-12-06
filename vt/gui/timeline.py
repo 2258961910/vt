@@ -1,0 +1,623 @@
+"""时间轴视图：大画面 + 双语字幕带 + 语音段，点哪句看哪句、播哪句。
+
+整块只有一条时间轴：字幕带和下方的语音段用同一套 x 坐标（每秒多少像素），
+所以"这段语音"和"这句译文"永远对得上。表格视图仍然保留，菜单里可以切回去。
+"""
+
+from __future__ import annotations
+
+import bisect
+
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF)
+from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QScrollArea,
+                             QSizePolicy, QVBoxLayout, QWidget)
+
+from .overlay import CueOverlay
+
+TEXT_H = 62          # 双语字幕带
+GAP_H = 10
+SEG_H = 30           # 语音段
+AXIS_H = 20          # 刻度
+TRACK_H = TEXT_H + GAP_H + SEG_H + AXIS_H
+PAD = 14             # 左右留白，第一句不会贴着边缘
+MIN_PPS, MAX_PPS = 0.15, 90.0
+
+C_SEG = "#2f6fed"        # 已译：明显的主色
+C_SEG_SEL = "#1c4fd8"
+C_FLAG = "#d97706"       # 需检查
+C_PENDING = "#c7ced9"    # 只有原文 / 待译
+C_PLAY = "#0b8a6b"       # 播放头
+C_INK = "#1f2328"
+C_MUTED = "#6e7681"
+C_LINE = "#eceef2"
+C_HOVER = "#eef3fe"
+
+
+def fmt(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    m = int(sec // 60)
+    return f"{m:02d}:{sec - m * 60:04.1f}"
+
+
+def fmt_short(sec: float) -> str:
+    """刻度用：整分钟不要小数点，30 秒这种才带。"""
+    sec = max(0, int(round(sec)))
+    m, s = divmod(sec, 60)
+    return f"{m:d}:{s:02d}"
+
+
+class TimelineWidget(QWidget):
+    """上：双语字幕带（按时间排）；下：语音段（长度＝时长×比例）。"""
+
+    cueClicked = pyqtSignal(int)         # 第几条（1 起）
+    cueDoubleClicked = pyqtSignal(int)   # 双击：只播这一句
+    seekRequested = pyqtSignal(float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cues: list = []
+        self.duration = 0.0
+        self.position = 0.0
+        self.selected = 0
+        self.current = 0
+        self.pps = 6.0                    # 每秒多少像素
+        self._hover = 0
+        self._viewport = 600
+        self._manual_zoom = False
+        self._f_src = QFont()
+        self._f_tr = QFont()
+        self._f_tr.setBold(False)
+        self._f_axis = QFont()
+        self._f_axis.setPointSizeF(max(7.5, self._f_axis.pointSizeF() - 1.5))
+        self.setMouseTracking(True)
+        self.setFixedHeight(TRACK_H)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    # ---------------- 数据 ----------------
+
+    def set_cues(self, cues, duration: float = 0.0) -> None:
+        self.cues = list(cues)
+        if duration:
+            self.duration = float(duration)
+        elif self.cues:
+            self.duration = max(self.duration, self.cues[-1].end)
+        self._relayout()
+        self.update()
+
+    def set_duration(self, duration: float) -> None:
+        if duration and abs(duration - self.duration) > 0.05:
+            self.duration = float(duration)
+            self._relayout()
+            self.update()
+
+    def _relayout(self) -> None:
+        # 时长从"未知"变成已知时，之前按 1 秒算出来的缩放要重来一遍
+        if not self._manual_zoom:
+            self._fit()
+        else:
+            self._resize_canvas()
+
+    def set_position(self, sec: float) -> None:
+        old = self.current
+        self.position = max(0.0, float(sec))
+        self.current = self._cue_at(self.position)
+        if self.current != old or self.isVisible():
+            self.update()
+
+    def set_selected(self, idx: int) -> None:
+        if idx != self.selected:
+            self.selected = idx
+            self.update()
+
+    def set_viewport_width(self, w: int) -> None:
+        self._viewport = max(200, int(w))
+        if not self._manual_zoom:
+            self._fit()
+        else:
+            self._resize_canvas()
+
+    def zoom(self, factor: float, anchor_sec: float | None = None) -> None:
+        anchor = self.position if anchor_sec is None else anchor_sec
+        self._manual_zoom = True
+        self.pps = min(MAX_PPS, max(MIN_PPS, self.pps * factor))
+        self._resize_canvas()
+        self.update()
+
+    def fit(self) -> None:
+        self._manual_zoom = False
+        self._fit()
+
+    def set_pps(self, pps: float) -> None:
+        """直接定每秒像素数（点段放大用）。"""
+        self._manual_zoom = True
+        self.pps = min(MAX_PPS, max(MIN_PPS, float(pps)))
+        self._resize_canvas()
+        self.update()
+
+    def _fit(self) -> None:
+        if self.duration <= 0:
+            # 还不知道多长：先给个正常密度，等 set_duration 再算
+            self.pps = 6.0
+            self._resize_canvas()
+            return
+        dur = self.duration
+        self.pps = min(MAX_PPS, max(MIN_PPS, (self._viewport - PAD * 2) / dur))
+        self._resize_canvas()
+
+    def _resize_canvas(self) -> None:
+        w = int(PAD * 2 + max(self.duration, 0.0) * self.pps)
+        self.setFixedWidth(max(self._viewport, w, 200))
+
+    # ---------------- 坐标 ----------------
+
+    def x_of(self, sec: float) -> float:
+        return PAD + max(0.0, sec) * self.pps
+
+    def sec_at(self, x: float) -> float:
+        return max(0.0, (x - PAD) / self.pps) if self.pps else 0.0
+
+    def _cue_at(self, sec: float) -> int:
+        """播放位置落在哪一条（间隙就算上一条，字幕不要闪）。"""
+        if not self.cues:
+            return 0
+        starts = [c.start for c in self.cues]
+        i = bisect.bisect_right(starts, sec) - 1
+        if i < 0:
+            return self.cues[0].idx
+        cue = self.cues[min(i, len(self.cues) - 1)]
+        if sec <= cue.end + 0.9 or i == len(self.cues) - 1:
+            return cue.idx
+        return self.cues[min(i + 1, len(self.cues) - 1)].idx
+
+    def cue_at_x(self, x: float) -> int:
+        """点中的是哪一条。全览时一条只有一两像素，按像素距离放宽到 4px。"""
+        sec = self.sec_at(x)
+        for c in self.cues:
+            if c.start - 0.12 <= sec <= c.end + 0.05:
+                return c.idx
+        best, dist = 0, None
+        for c in self.cues:
+            x0, x1 = self.x_of(c.start), self.x_of(c.end)
+            d = x0 - x if x < x0 else (x - x1 if x > x1 else 0.0)
+            if dist is None or d < dist:
+                best, dist = c.idx, d
+        return best if dist is not None and dist <= 4.0 else 0
+
+    # ---------------- 绘制 ----------------
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.fillRect(self.rect(), QColor("#ffffff"))
+
+        if not self.cues:
+            p.setPen(QColor(C_MUTED))
+            f = QFont(self._f_tr)
+            f.setPointSizeF(f.pointSizeF() + 1)
+            p.setFont(f)
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       "还没有识别结果：导入视频后，这里会按时间铺开每一句")
+            return
+
+        self._paint_texts(p)
+        self._paint_segments(p)
+        self._paint_axis(p)
+        self._paint_playhead(p)
+
+    def _paint_texts(self, p: QPainter) -> None:
+        fm_src = QFontMetrics(self._f_src)
+        fm_tr = QFontMetrics(self._f_tr)
+        # 当前句/选中句的底框要盖住邻居，必须最后画；否则后面的句子会压在它脸上
+        hot = self.selected or self.current
+        order = [i for i, c in enumerate(self.cues) if c.idx != hot]
+        order += [i for i, c in enumerate(self.cues) if c.idx == hot]
+        for i in order:
+            c = self.cues[i]
+            x0 = self.x_of(c.start)
+            if x0 > self.width():
+                continue
+            nxt = self.x_of(self.cues[i + 1].start) if i + 1 < len(self.cues) else self.width()
+            # 最后一条别用它到画布末端的距离当宽度，否则会横着写一大片
+            limit = (c.end - c.start) * self.pps + 80
+            room = max(0, min(nxt - x0 - 6, limit, 340))
+            # 全览时一句只有十几像素，只给"正在播的/点中的"那一条让位写字，
+            # 否则整条带子会变成"我…他…"的省略号墙
+            if room < 70 and c.idx != hot:
+                continue
+            if c.idx == hot and room < 70:
+                # 挤的时候允许盖住后面的空白，但不能压到别人已经写在墙上的字
+                room = min(240, max(80, self.width() - x0 - 6))
+
+            # 句子之间留 8px 空隙 + 一条浅竖线，否则前后两句的字会连成一片
+            if c.idx != self.cues[0].idx:
+                p.setPen(QPen(QColor("#e8ebf0"), 1))
+                p.drawLine(QPointF(x0 - 5, 6), QPointF(x0 - 5, TEXT_H - 8))
+                p.setPen(Qt.PenStyle.NoPen)
+            room = max(0, room - 8)
+
+            if c.idx == hot:
+                p.fillRect(QRectF(x0 - 4, 2, room + 8, TEXT_H - 6), QColor(C_HOVER))
+
+            p.setPen(QColor(C_MUTED))
+            p.setFont(self._f_src)
+            src = fm_src.elidedText(c.text or "", Qt.TextElideMode.ElideRight, int(room))
+            p.drawText(QPoint(int(x0), 26), src)
+
+            p.setFont(self._f_tr)
+            tr = (c.translation or "").strip()
+            if tr:
+                p.setPen(QColor(C_INK))
+                p.drawText(QPoint(int(x0), 47),
+                           fm_tr.elidedText(tr, Qt.TextElideMode.ElideRight, int(room)))
+            else:
+                p.setPen(QColor("#9aa3af"))
+                p.drawText(QPoint(int(x0), 47), "翻译中…")
+
+    def _seg_rect(self, c) -> QRectF:
+        x0 = self.x_of(c.start)
+        w = max(4.0, self.x_of(c.end) - x0 - 1)
+        return QRectF(x0, TEXT_H + GAP_H + 4, w, SEG_H - 8)
+
+    def _paint_segments(self, p: QPainter) -> None:
+        p.setPen(Qt.PenStyle.NoPen)
+        for c in self.cues:
+            r = self._seg_rect(c)
+            if r.left() > self.width():
+                break
+            if c.flags:
+                color = C_FLAG
+            elif (c.translation or "").strip():
+                color = C_SEG
+            else:
+                color = C_PENDING
+            p.setBrush(QColor(color))
+            p.drawRoundedRect(r, 3.5, 3.5)
+
+            if c.idx == self.current and c.idx != self.selected:
+                p.setBrush(QColor(255, 255, 255, 150))
+                p.drawRoundedRect(r, 3.5, 3.5)
+
+            if c.idx == self.selected:
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(C_SEG_SEL), 2))
+                p.drawRoundedRect(r.adjusted(-1, -1, 1, 1), 4.5, 4.5)
+                p.setPen(Qt.PenStyle.NoPen)
+
+        if self._hover and self._hover != self.selected:
+            for c in self.cues:
+                if c.idx == self._hover:
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(QColor(C_SEG_SEL), 1.4))
+                    p.drawRoundedRect(self._seg_rect(c).adjusted(-1, -1, 1, 1), 4.5, 4.5)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    break
+
+    def _paint_axis(self, p: QPainter) -> None:
+        y = TEXT_H + GAP_H + SEG_H
+        p.setPen(QPen(QColor(C_LINE), 1))
+        p.drawLine(0, y, self.width(), y)
+        p.setFont(self._f_axis)
+
+        step = self._tick_step()
+        t = 0.0
+        while t <= self.duration + 0.01:
+            x = self.x_of(t)
+            if x > self.width():
+                break
+            p.setPen(QPen(QColor("#d8dce3"), 1))
+            p.drawLine(int(x), y, int(x), y + 4)
+            p.setPen(QColor("#9aa3af"))
+            p.drawText(QPoint(int(x) + 3, y + 16), fmt_short(t))
+            t += step
+
+    def _tick_step(self) -> float:
+        for step in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600):
+            if step * self.pps >= 54:
+                return float(step)
+        return 900.0
+
+    def _paint_playhead(self, p: QPainter) -> None:
+        x = self.x_of(self.position)
+        if x < -2 or x > self.width() + 2:
+            return
+        p.setPen(QPen(QColor(C_PLAY), 1.6))
+        p.drawLine(QPointF(x, TEXT_H - 10), QPointF(x, self.height() - 2))
+        tri = QPolygonF([QPointF(x - 5, TEXT_H - 13), QPointF(x + 5, TEXT_H - 13),
+                         QPointF(x, TEXT_H - 3)])
+        p.setBrush(QColor(C_PLAY))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawPolygon(tri)
+
+    # ---------------- 交互 ----------------
+
+    def mouseMoveEvent(self, event) -> None:
+        idx = self.cue_at_x(event.position().x())
+        if idx != self._hover:
+            self._hover = idx
+            self.setCursor(Qt.CursorShape.PointingHandCursor if idx
+                           else Qt.CursorShape.ArrowCursor)
+            self.update()
+            if idx:
+                c = next(x for x in self.cues if x.idx == idx)
+                text = f"{fmt(c.start)} – {fmt(c.end)}\n{c.text}"
+                if (c.translation or "").strip():
+                    text += f"\n{c.translation}"
+                from PyQt6.QtWidgets import QToolTip
+                QToolTip.showText(event.globalPosition().toPoint(), text, self)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._hover:
+            self._hover = 0
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        idx = self.cue_at_x(event.position().x())
+        if idx:
+            self.cueClicked.emit(idx)
+        else:
+            self.seekRequested.emit(self.sec_at(event.position().x()))
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        idx = self.cue_at_x(event.position().x())
+        if idx:
+            self.cueDoubleClicked.emit(idx)
+
+
+class TimelinePage(QWidget):
+    """右侧主区：大画面（浮层贴在画面下沿）+ 时间轴。"""
+
+    cueSelected = pyqtSignal(int)        # 单击语音段：打开浮层编辑，不播放
+    cueActivated = pyqtSignal(int)       # 双击：只播这一句
+    seekRequested = pyqtSignal(float)
+    undoRequested = pyqtSignal()         # 撤销上一次重译/重识
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("TimelinePage")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+
+        # 视频区：播放器由主窗口搬进来（同一个播放器，不能有两路声音）。
+        # 外面套一层 host，浮层就贴在它下沿 —— 没有视频时浮层照样能编辑。
+        wrap = QWidget()
+        wrap_l = QVBoxLayout(wrap)
+        wrap_l.setContentsMargins(12, 12, 12, 8)
+        wrap_l.setSpacing(0)
+        self.video_host = QWidget()
+        self.video_host.setObjectName("VideoHost")
+        self.video_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.video_box = QVBoxLayout(self.video_host)
+        self.video_box.setContentsMargins(0, 0, 0, 0)
+        self.video_box.setSpacing(0)
+        # 纯音频只有 26px 控制条：用它把控制条顶在上边，别漂到画面中间
+        self._tail = QWidget()
+        self._tail.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self._tail.hide()
+        wrap_l.addWidget(self.video_host)
+        box.addWidget(wrap, 1)
+
+        self._player: QWidget | None = None
+        self.card = CueOverlay(self.video_host)
+        self.card.closed.connect(self._on_card_closed)
+        self.card.geometryDirty.connect(self._place_card)
+        self.card.hide()
+
+        tools = QHBoxLayout()
+        tools.setContentsMargins(14, 0, 14, 4)
+        tools.setSpacing(6)
+        self.caption = QLabel("")            # 状态行（识别中/已译多少）；标题在面板表头
+        self.caption.setObjectName("Muted")
+        self.progress = QLabel("")
+        self.progress.setObjectName("Muted")
+        self.btn_fit = QPushButton("适应")
+        self.btn_fit.setObjectName("Link")
+        self.btn_zoom_out = QPushButton("－")
+        self.btn_zoom_out.setObjectName("Link")
+        self.btn_zoom_in = QPushButton("＋")
+        self.btn_zoom_in.setObjectName("Link")
+        # 重译/重识会覆盖旧结果：留一根后悔药，别让人重打一遍
+        self.btn_undo = QPushButton("↶ 撤销")
+        self.btn_undo.setObjectName("Link")
+        self.btn_undo.setVisible(False)
+        for b in (self.btn_fit, self.btn_zoom_out, self.btn_zoom_in, self.btn_undo):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        tools.addWidget(self.caption)
+        tools.addWidget(self.progress)
+        tools.addStretch(1)
+        tools.addWidget(self.btn_undo)
+        tools.addWidget(self.btn_fit)
+        tools.addWidget(self.btn_zoom_out)
+        tools.addWidget(self.btn_zoom_in)
+        box.addLayout(tools)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("TrackScroll")
+        self.scroll.setWidgetResizable(False)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.scroll.setFixedHeight(TRACK_H + 12)
+        self.track = TimelineWidget()
+        self.scroll.setWidget(self.track)
+        self.track.cueClicked.connect(self._on_cue)
+        self.track.cueDoubleClicked.connect(self.cueActivated)
+        self.track.seekRequested.connect(self.seekRequested)
+        box.addWidget(self.scroll)
+
+        self.btn_zoom_in.clicked.connect(lambda: self.track.zoom(1.5))
+        self.btn_zoom_out.clicked.connect(lambda: self.track.zoom(1 / 1.5))
+        self.btn_fit.clicked.connect(self.track.fit)
+        self.btn_undo.clicked.connect(self.undoRequested)
+        self.card.editRequested.connect(self._on_card_edit)
+        self.card.clear()
+        self._follow = True
+
+    # ---------------- 对外 ----------------
+
+    def set_player(self, widget: QWidget) -> None:
+        widget.setParent(self.video_host)
+        self.video_box.addWidget(widget)
+        self.video_box.addWidget(self._tail)
+        self._player = widget
+        self._sync_tail()
+        self.card.raise_()
+        self._place_card()
+
+    def _sync_tail(self) -> None:
+        """有画面就把弹簧收掉（否则会把画面挤小），纯音频才留着。"""
+        self._tail.setVisible(not getattr(self._player, "has_video", False))
+
+    def _place_card(self) -> None:
+        """浮层贴在画面下沿居中；播放条在内嵌的左下角，给它让出位置。"""
+        self._sync_tail()
+        g = self.video_host.size()
+        if g.width() < 120 or g.height() < 80:
+            return
+        w = min(720, max(240, g.width() - 28))
+        self.card.setFixedWidth(w)
+        h = min(self.card.sizeHint().height(), max(80, g.height() - 16))
+        if getattr(self._player, "has_video", False):
+            bottom = 44 if self.video_box.count() else 14   # 内嵌播放条占下方 34px
+            y = max(6, g.height() - h - bottom)
+        else:
+            y = max(6, (g.height() - h) // 2)          # 纯音频：没画面，摆中间
+        self.card.setGeometry((g.width() - w) // 2, y, w, h)
+
+    def set_cues(self, cues, duration: float = 0.0, *, current: object = None) -> None:
+        self.track.set_cues(cues, duration)
+        done = sum(1 for c in cues if (c.translation or "").strip())
+        total = len(cues)
+        self.progress.setText(f"已译 {done}/{total}" if total else "")
+        if not total:
+            self.card.clear()
+            return
+        if self.card.editing:
+            return                         # 用户正在改这一条，别被刷新冲掉
+        idx = 0
+        if current is not None:
+            idx = current.idx
+        elif self.track.selected:
+            idx = self.track.selected
+        elif self.track.current:
+            idx = self.track.current
+        else:
+            idx = cues[0].idx
+        if idx:
+            self.show_cue(idx)
+
+    def set_position(self, sec: float, *, sync_card: bool = True) -> None:
+        """更新播放头。sync_card=False 只挪轴、不抢当前选中的那条。"""
+        self.track.set_position(sec)
+        if self.card.editing or not sync_card:
+            self._follow_playhead()
+            return
+        cue = next((c for c in self.track.cues if c.idx == self.track.current), None)
+        if cue is not None:
+            if cue.idx != self.card._idx:
+                self.show_cue(cue.idx)
+            if cue.start <= sec <= cue.end + 0.2:
+                self.card.set_frac((sec - cue.start) / max(0.1, cue.end - cue.start))
+            else:
+                self.card.set_frac(0.0)
+        self._follow_playhead()
+
+    def show_cue(self, idx: int, *, editing: bool = False) -> None:
+        self.track.set_selected(idx)
+        cue = next((c for c in self.track.cues if c.idx == idx), None)
+        if cue is not None:
+            self.card.set_cue(cue, editing=editing)
+
+    def refresh(self, idx: int) -> None:
+        """这一条的数据变了（重译/重识回来）：原地刷新，编辑态保持不变。"""
+        cue = next((c for c in self.track.cues if c.idx == idx), None)
+        if cue is not None:
+            self.card.refresh(cue)
+
+    def hide_card(self) -> None:
+        """收起浮层（换视图 / 换任务）：正在改的那条先落盘，再清空。"""
+        self.card.end_edit(commit=True)
+        self.card.clear()
+
+    def follow_playhead(self, on: bool) -> None:
+        self._follow = on
+
+    def set_undo(self, hint: str = "") -> None:
+        """有可撤销的重译/重识时才露出按钮，hint 直接当 tooltip。"""
+        self.btn_undo.setVisible(bool(hint))
+        if hint:
+            self.btn_undo.setToolTip(hint)
+
+    # ---------------- 内部 ----------------
+
+    def _on_card_edit(self, idx: int) -> None:
+        """点浮层本身：切到编辑态，但不挪动时间轴（用户只是想改这一条）。"""
+        cue = next((c for c in self.track.cues if c.idx == idx), None)
+        if cue is None:
+            return
+        self.track.set_selected(idx)
+        self.card.begin_edit(cue)
+        self.cueSelected.emit(idx)
+
+    def _on_cue(self, idx: int) -> None:
+        """单击语音段：选中 + 打开浮层编辑，不播放（播放交给左上角按钮或双击）。"""
+        cue = next((c for c in self.track.cues if c.idx == idx), None)
+        self.track.set_selected(idx)
+        if cue is not None and self.track.pps < 30:
+            # 全览时一句只有十几像素，点了就放大到能读清双语，再滚过去
+            span = max(0.6, cue.end - cue.start)
+            self.track.set_pps(max(self.track.pps, 96.0 / span))
+            self._scroll_to(cue.start)
+        if cue is not None:
+            self.card.begin_edit(cue)
+        self.cueSelected.emit(idx)
+
+    def _on_card_closed(self) -> None:
+        # 收起编辑面板，回到"跟随播放"的只读状态
+        idx = self.track.selected or self.track.current
+        if idx:
+            self.show_cue(idx)
+
+    def _scroll_to(self, sec: float) -> None:
+        bar = self.scroll.horizontalScrollBar()
+        view = self.scroll.viewport().width()
+        bar.setValue(max(0, min(bar.maximum(), int(self.track.x_of(sec) - view * 0.25))))
+
+    def _follow_playhead(self) -> None:
+        """播放头跑出视口就滚过去，别让人手动追。"""
+        if not self._follow:
+            return
+        x = self.track.x_of(self.track.position)
+        bar = self.scroll.horizontalScrollBar()
+        if bar.maximum() <= 0:
+            return
+        view = self.scroll.viewport().width()
+        left, right = bar.value(), bar.value() + view
+        if x < left + 40:
+            bar.setValue(max(0, int(x - view * 0.25)))
+        elif x > right - 60:
+            bar.setValue(min(bar.maximum(), int(x - view * 0.4)))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.track.set_viewport_width(self.scroll.viewport().width())
+        self._place_card()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # 第一次显示时 scroll 才拿到真实宽度，补一次，否则右边会留一块灰底
+        QTimer.singleShot(0, lambda: self.track.set_viewport_width(
+            self.scroll.viewport().width()))
+        QTimer.singleShot(0, self._place_card)
+
+    def update_card_progress(self, cue_start: float, cue_end: float, pos: float) -> None:
+        span = max(0.1, cue_end - cue_start)
+        self.card.set_frac((pos - cue_start) / span)

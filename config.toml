@@ -1,0 +1,130 @@
+# ============================================================
+# vidtrans 配置
+# 翻译层只调用本地/远程的 OpenAI 兼容接口，不内置任何模型
+# 环境变量可覆盖: VT_API_BASE / VT_MODEL / VT_API_KEY / VT_TARGET
+# ============================================================
+
+[translate]
+# 端点预设: lmstudio(1234) | ollama(11434) | llamacpp(8080) | vllm(8000) | custom
+provider = "ollama"
+
+# 留空则使用上面 provider 的预设地址，例如 http://127.0.0.1:11434/v1
+api_base = ""
+
+# 本地服务通常不校验 key，随便填；LM Studio 需要非空
+api_key = "not-needed"
+
+# 你本地实际用来翻译的模型 id（先用 python -m vt ping 看有哪些）
+model = "qwen3:8b"
+
+# 目标语言 / 源语言
+# source_lang = "auto" 时用 ASR 识别出的语言；写死 ja / en 等则识别与提示词都按它走
+target_lang = "zh"
+source_lang = "auto"
+
+# 自定义系统提示词，留空用内置（界面"设置 → 提示词"里也能改）
+# 可用占位符: {source_lang} {target_lang} {source_lang_code} {target_lang_code}
+system_prompt = ""
+
+# 代理: none(不走代理，直连本地) | system(跟随系统) | http://127.0.0.1:7890
+proxy = "none"
+
+# 单次请求总超时（秒）。本地 7B 模型批量翻译建议 120 以上
+timeout = 120.0
+
+temperature = 0.2
+max_tokens = 2048
+
+# 每次请求打包多少条字幕。太小上下文弱，太大容易漏行/乱序
+batch_size = 6
+
+# 边识别边翻译：识别出一条就送去翻译一条，界面边出原文边出译文。
+# 实测（3 分钟素材、ASR 与本地 ollama 同卡）总耗时与整段翻译持平，
+# 首条译文提前 6~9 秒；对长片更明显。置 false 只用于排查翻译端点。
+stream = true
+
+# 带入上文的条数（已翻译的原文+译文），用于代词指代和语气连贯
+context_pairs = 3
+
+# 关闭思考模式的策略: auto | off | qwen | deepseek | vllm | openai
+# auto: 本地端点默认 off，失败时自动依次尝试各种关闭方式
+thinking_style = "auto"
+
+# 字幕阅读速度上限（字/秒）。0 = 按目标语言自动（中/日 9，其他 15）
+cps_cap = 0.0
+
+# 单行硬上限（字），译文超过 2 倍会被标记为需要人工压缩
+max_line_chars = 18
+
+# 网络/5xx 重试次数
+retries = 2
+
+[media]
+# 留空则用 PATH 里的 ffmpeg / ffprobe
+ffmpeg = ""
+ffprobe = ""
+# 中间产物（audio.wav / segments.json / source.srt / 日志）放这里，按视频名分目录
+workdir = ".work"
+
+# 字幕成品目录
+# "auto" = 跟视频同一个目录（默认，<视频目录>/<片名>.zh.srt）
+# 也可写绝对路径统一收走，或相对项目目录的路径（如 "out"）
+output_dir = "auto"
+
+[asr]
+engine = "faster_whisper"
+# 关键：指向装了 torch + faster-whisper 的解释器。留空则用当前 python。
+# 本机现成可用的是 LiveTranslate 的 venv（torch cu128 + faster-whisper 2.11）
+python = "D:/Program Files/LiveTranslate-portable-v2026.08.17.1/LiveTranslate/.venv/Scripts/python.exe"
+# large-v3（准确）/ medium（快）。large-v3-turbo 更快但要另外下载
+model = "large-v3"
+device = "cuda"
+compute_type = "float16"
+language = "auto"
+# 词级时间戳：断句能贴着词边界走，字幕更贴口型，代价约慢 20~30%
+word_timestamps = true
+# VAD 预扫：先找出真正的说话区间，再分块送识别。
+# 关掉它不会有更好的结果，只会在纯音乐段收获一堆幻觉字幕。
+vad = true
+# 判为人声的概率阈值。BGM/音效重的片子可提到 0.55~0.65，宁漏不误
+vad_threshold = 0.5
+# 多长的静音算“一段说完”，决定切块位置（ms）
+vad_min_silence = 500
+# 短于此长度的语音碎片直接丢弃（ms）
+vad_min_speech = 250
+# 语音两侧留白（ms）。别调大，大了字幕会提前出现、拖尾
+vad_pad = 80
+# 小于此间隙的停顿不切块，避免一句话被劈成两半（ms）
+vad_merge_gap = 350
+# 单块上限（秒）。whisper 窗口是 30 秒，留余量；超长对白按能量低谷切
+vad_max_chunk = 25.0
+# 累积到这么长才考虑切块（秒）。调小=切得碎、上下文少；调大=单次慢一点
+chunk_target = 12
+# 这么长的静音一定切开（ms），通常是换场景
+vad_hard_gap = 1800
+# 孤立语音段短于此值就忽略（秒）
+chunk_min_sec = 0.6
+beam_size = 5
+# 已缓存的 HuggingFace 模型目录；留空则用默认缓存（会尝试联网下载）
+hf_home = "D:/Program Files/LiveTranslate-portable-v2026.08.17.1/LiveTranslate/models/huggingface"
+
+[subtitle]
+# 单条字幕最长显示秒数（超了会被拆开）
+max_duration = 7.0
+# 单条最短停留，太短的碎片会被合并
+min_duration = 0.8
+# 单行字符数上限，两行封顶；中文按字，英文按约 2.33 倍折算
+max_line_chars = 18
+# 源语言阅读速度（字/秒），用于判断一段话是否超载必须拆
+source_cps = 12.0
+# 译文的软换行宽度，0 = 不换行交给播放器自己折
+wrap = 0
+
+[cache]
+# 结果按 文本+字数上限+模型+目标语言 缓存，重跑不会重复花钱花时间
+enabled = true
+path = ".cache/translations.db"
+
+[glossary]
+# 术语表路径: 每行 原文=译文，或 csv: 原文,译文
+path = ""
