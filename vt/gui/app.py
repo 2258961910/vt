@@ -22,7 +22,7 @@ from .history import HistoryDialog
 from .player import VideoPreview
 from .runner import PipelineThread, ResegThread, RetransThread
 from .settings import SettingsDialog
-from .timeline import TimelinePage
+from .timeline import TimelinePage, fmt as fmt_sec
 from .widgets import Divider, DropZone, FileCard, StepRow
 
 MEDIA_EXT = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts", ".m4v",
@@ -514,6 +514,8 @@ class MainWindow(QMainWindow):
         self.tl_page.undoRequested.connect(self.undo_last)
         self.tl_page.playToggleRequested.connect(self.toggle_play)
         self.tl_page.cueMenuRequested.connect(self.on_timeline_menu)
+        self.tl_page.cueDragStarted.connect(self.on_cue_drag_started)
+        self.tl_page.cueTimesChanged.connect(self.on_cue_times_changed)
         self.tl_page.card.saved.connect(self.on_card_saved)
         self.tl_page.card.retranslateRequested.connect(self.retranslate_current)
         self.tl_page.card.resegmentRequested.connect(self.resegment_current)
@@ -1082,13 +1084,14 @@ class MainWindow(QMainWindow):
     # ---------------- 时间轴视图 ----------------
 
     def on_timeline_select(self, idx: int) -> None:
-        """点时间轴上的语音段：只打开浮层编辑，不播放。"""
+        """点时间轴上的语音段：只选中并换浮层，不播放（回车试听、空格播放）。"""
         cue = next((c for c in self.cues if c.idx == idx), None)
         if cue is None:
             return
         self._sync_row_actions()
         if not self._running:
-            self.status.setText(f"第 {idx} 条 · 可直接改原文/译文，或重译、重识")
+            self.status.setText(f"第 {idx} 条 · 回车试听 / 空格播放 · "
+                                f"点浮层或右键可改")
 
     def on_card_saved(self, idx: int, text: str, translation: str) -> None:
         """浮层里手动改完原文/译文：写回数据，表格和时间轴跟着变。"""
@@ -1279,6 +1282,39 @@ class MainWindow(QMainWindow):
         item = self.table.item(row, 3)
         if item is not None:
             self.table.editItem(item)
+
+    def on_cue_drag_started(self, idx: int) -> None:
+        """时间轴上开拖之前先拍快照：拖歪了还能一键回到原位。"""
+        cue = next((c for c in self.cues if c.idx == idx), None)
+        if cue is not None:
+            self._remember(cue, "调整时间")
+
+    def on_cue_times_changed(self, idx: int) -> None:
+        """拖完松手：表格时间列、浮层、脏标记一起更新。"""
+        cue = next((c for c in self.cues if c.idx == idx), None)
+        if cue is None:
+            return
+        u = self._undo
+        if (u and u["idx"] == idx
+                and abs(u["start"] - cue.start) < 0.005
+                and abs(u["end"] - cue.end) < 0.005):
+            self._undo = None            # 又拖回原样，等于没改
+            self._sync_undo()
+        else:
+            self._mark_dirty(idx)
+            self._sync_undo()
+        row = self._row_of_cue(idx)
+        if row is not None:
+            self._filling = True
+            try:
+                self._fill_row(row, cue)
+                self._fit_row(row)
+            finally:
+                self._filling = False
+        self._sync_header_text()
+        self._update_count()
+        self.status.setText(f"第 {idx} 条时间改为 {fmt_sec(cue.start)} – "
+                            f"{fmt_sec(cue.end)}（{cue.end - cue.start:.1f}s）")
 
     def on_player_playing(self, playing: bool) -> None:
         self._player_on = playing

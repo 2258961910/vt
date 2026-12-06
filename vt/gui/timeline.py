@@ -22,6 +22,9 @@ AXIS_H = 20          # 刻度
 TRACK_H = TOP + SEG_H + AXIS_H
 PAD = 14             # 左右留白，第一句不会贴着边缘
 MIN_PPS, MAX_PPS = 0.15, 90.0
+DRAG_PX = 3          # 按下到松开移动超过这么多像素才算拖动
+EDGE_PX = 6          # 色块左右这几像素是改时间的把手
+MIN_CUE = 0.20       # 拖到最短保留 0.2 秒：再短就没法读了
 
 C_SEG = "#2f6fed"        # 已译：明显的主色
 C_SEG_SEL = "#1c4fd8"
@@ -50,6 +53,8 @@ class TimelineWidget(QWidget):
 
     键盘：← → 上一条/下一条（只选中，不播），Enter 播这一条，空格播放/暂停。
     右键某一段弹出快捷菜单（试听 / 编辑 / 重译 / 重识 / 撤销）。
+    鼠标：拖色块 = 搬家（保持时长），拖左右边缘 = 改起止，拖空白 = 平移；
+          滚轮平移、Ctrl+滚轮缩放（锚在光标处）。
     """
 
     cueClicked = pyqtSignal(int)         # 第几条（1 起）
@@ -59,6 +64,10 @@ class TimelineWidget(QWidget):
     playCueRequested = pyqtSignal(int)   # Enter
     playToggleRequested = pyqtSignal()   # 空格
     cueMenuRequested = pyqtSignal(int, QPoint)   # 右键：哪一条 + 弹出位置
+    zoomRequested = pyqtSignal(float, float)     # 缩放倍数 + 锚点秒数
+    panRequested = pyqtSignal(int)               # 横向平移像素（正 = 往右滚）
+    cueDragStarted = pyqtSignal(int)             # 开始拖某条（先存撤销快照）
+    cueTimesChanged = pyqtSignal(int)            # 拖完：数据变了，该刷新表格了
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -69,6 +78,8 @@ class TimelineWidget(QWidget):
         self.current = 0
         self.pps = 6.0                    # 每秒多少像素
         self._hover = 0
+        self._hover_edge = ""
+        self._drag: dict | None = None
         self._viewport = 600
         self._manual_zoom = False
         self._f_axis = QFont()
@@ -316,35 +327,146 @@ class TimelineWidget(QWidget):
     # ---------------- 交互 ----------------
 
     def mouseMoveEvent(self, event) -> None:
-        idx = self.cue_at_x(event.position().x())
-        if idx != self._hover:
-            self._hover = idx
-            self.setCursor(Qt.CursorShape.PointingHandCursor if idx
-                           else Qt.CursorShape.ArrowCursor)
+        x = event.position().x()
+        d = self._drag
+        if d is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            dx = x - d["x0"]
+            if not d["active"] and abs(dx) >= DRAG_PX:
+                d["active"] = True
+                if d["mode"] != "pan":
+                    self.cueDragStarted.emit(d["idx"])     # app 在这里存撤销快照
+                    self.setCursor(Qt.CursorShape.SizeHorCursor if d["mode"] == "times"
+                                   else Qt.CursorShape.ClosedHandCursor)
+            if d["active"]:
+                if d["mode"] == "pan":
+                    step = int(dx)
+                    if step:
+                        self.panRequested.emit(-step)      # 往右拖 → 视口往回走
+                        d["x0"] += step
+                else:
+                    self._drag_times(dx)
+                    self._drag_tip(d["idx"], event.globalPosition().toPoint())
+                self.update()
+                return
+
+        idx = self.cue_at_x(x)
+        edge = self._edge_at(idx, x) if idx else ""
+        if idx != self._hover or edge != self._hover_edge:
+            self._hover, self._hover_edge = idx, edge
+            if edge:
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
+            elif idx:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            elif self.width() > self._viewport:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)   # 空白处可以拖着平移
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
             self.update()
-            if idx:
-                c = next(x for x in self.cues if x.idx == idx)
-                text = f"{fmt(c.start)} – {fmt(c.end)}\n{c.text}"
-                if (c.translation or "").strip():
-                    text += f"\n{c.translation}"
-                from PyQt6.QtWidgets import QToolTip
-                QToolTip.showText(event.globalPosition().toPoint(), text, self)
+        if idx and not d:
+            self._show_cue_tip(idx, event.globalPosition().toPoint())
         super().mouseMoveEvent(event)
+
+    def _show_cue_tip(self, idx: int, pos) -> None:
+        c = next((x for x in self.cues if x.idx == idx), None)
+        if c is None:
+            return
+        text = f"{fmt(c.start)} – {fmt(c.end)}（{c.end - c.start:.1f}s）\n{c.text}"
+        if (c.translation or "").strip():
+            text += f"\n{c.translation}"
+        from PyQt6.QtWidgets import QToolTip
+        QToolTip.showText(pos, text, self)
+
+    def _drag_tip(self, idx: int, pos) -> None:
+        """拖动时跟着光标报时间：不看刻度也知道拖到几秒了。"""
+        c = next((x for x in self.cues if x.idx == idx), None)
+        if c is None:
+            return
+        from PyQt6.QtWidgets import QToolTip
+        QToolTip.showText(pos, f"{fmt(c.start)} – {fmt(c.end)}  ·  "
+                               f"{c.end - c.start:.1f}s", self)
 
     def leaveEvent(self, event) -> None:
         if self._hover:
-            self._hover = 0
+            self._hover, self._hover_edge = 0, ""
             self.update()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        idx = self.cue_at_x(event.position().x())
+        x = event.position().x()
+        idx = self.cue_at_x(x)
+        d = {"mode": "pan", "idx": idx, "edge": "", "x0": x,
+             "start0": 0.0, "end0": 0.0, "active": False}
         if idx:
-            self.cueClicked.emit(idx)
+            c = next(c for c in self.cues if c.idx == idx)
+            d["edge"] = self._edge_at(idx, x)
+            d["mode"] = "times" if d["edge"] else "move"
+            d["start0"], d["end0"] = c.start, c.end
+            self.selected = idx          # 按下去先高亮：拖动中不换浮层，别让轴跳缩放
+            self.update()
+        self._drag = d
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        d, self._drag = self._drag, None
+        if d is None:
+            return
+        if d["active"]:
+            if d["mode"] != "pan":
+                self.cueTimesChanged.emit(d["idx"])       # 拖完了，app 落数据、刷新表格
+            self._hover_edge = ""
+            self.setCursor(Qt.CursorShape.PointingHandCursor if d["idx"]
+                           else Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+        # 没拖动 = 一次点击
+        if d["idx"]:
+            self.cueClicked.emit(d["idx"])
         else:
             self.seekRequested.emit(self.sec_at(event.position().x()))
+        event.accept()
+
+    def _edge_at(self, idx: int, x: float) -> str:
+        """落在色块左右那几像素上就是调边界；块太窄则整块拖，不拆边缘。"""
+        if not idx:
+            return ""
+        c = next((x0 for x0 in self.cues if x0.idx == idx), None)
+        if c is None:
+            return ""
+        r = self._seg_rect(c)
+        if r.width() < EDGE_PX * 3:
+            return ""
+        if abs(x - r.left()) <= EDGE_PX:
+            return "left"
+        if abs(x - r.right()) <= EDGE_PX:
+            return "right"
+        return ""
+
+    def _drag_times(self, dx: float) -> None:
+        """拖动改时间：整块平移保持时长，或单独拉左/右边界。"""
+        d = self._drag
+        if d is None:
+            return
+        c = next((x for x in self.cues if x.idx == d["idx"]), None)
+        if c is None:
+            return
+        dt = dx / self.pps if self.pps else 0.0
+        if d["mode"] == "move":
+            span = max(MIN_CUE, d["end0"] - d["start0"])
+            ns = max(0.0, d["start0"] + dt)
+            if self.duration:
+                ns = min(ns, max(0.0, self.duration - span))
+            c.start, c.end = ns, ns + span
+        elif d["edge"] == "left":
+            c.start = max(0.0, min(d["start0"] + dt, d["end0"] - MIN_CUE))
+        else:
+            ne = d["end0"] + dt
+            if self.duration:
+                ne = min(ne, self.duration)
+            c.end = max(d["start0"] + MIN_CUE, ne)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -352,6 +474,19 @@ class TimelineWidget(QWidget):
         idx = self.cue_at_x(event.position().x())
         if idx:
             self.cueDoubleClicked.emit(idx)
+
+    def wheelEvent(self, event) -> None:
+        """滚轮：默认横向平移；Ctrl 缩放（锚住光标下的时间）；Shift 快一点。"""
+        dy = event.angleDelta().y() or event.angleDelta().x()
+        if not dy:
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.zoomRequested.emit(1.25 if dy > 0 else 1 / 1.25,
+                                    self.sec_at(event.position().x()))
+        else:
+            step = dy * (2.0 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1.0)
+            self.panRequested.emit(int(-step))
+        event.accept()
 
     def contextMenuEvent(self, event) -> None:
         """右键：给这条字幕弹出快捷菜单；点在空白处就只问"从这里播"。"""
@@ -385,12 +520,14 @@ class TimelineWidget(QWidget):
 class TimelinePage(QWidget):
     """右侧主区：大画面（浮层贴在画面下沿）+ 时间轴。"""
 
-    cueSelected = pyqtSignal(int)        # 单击语音段：打开浮层编辑，不播放
+    cueSelected = pyqtSignal(int)        # 单击语音段：只选中 + 换浮层，不播放
     cueActivated = pyqtSignal(int)       # 双击：只播这一句
     seekRequested = pyqtSignal(float)
     undoRequested = pyqtSignal()         # 撤销上一次重译/重识
     playToggleRequested = pyqtSignal()   # 空格：播放 / 暂停
     cueMenuRequested = pyqtSignal(int, QPoint)   # 右键某一段（0 = 空白处）
+    cueDragStarted = pyqtSignal(int)     # 开始拖某条：先存撤销快照
+    cueTimesChanged = pyqtSignal(int)    # 拖完：起止时间变了
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -468,15 +605,20 @@ class TimelinePage(QWidget):
         self.track.playCueRequested.connect(self.cueActivated)
         self.track.playToggleRequested.connect(self.playToggleRequested)
         self.track.cueMenuRequested.connect(self.cueMenuRequested)
+        self.track.zoomRequested.connect(self._zoom_at)
+        self.track.panRequested.connect(self._pan)
+        self.track.cueDragStarted.connect(self._drag_started)
+        self.track.cueTimesChanged.connect(self._on_times_changed)
         box.addWidget(self.scroll)
 
-        self.btn_zoom_in.clicked.connect(lambda: self.track.zoom(1.5))
-        self.btn_zoom_out.clicked.connect(lambda: self.track.zoom(1 / 1.5))
+        self.btn_zoom_in.clicked.connect(lambda: self._zoom_center(1.5))
+        self.btn_zoom_out.clicked.connect(lambda: self._zoom_center(1 / 1.5))
         self.btn_fit.clicked.connect(self.track.fit)
         self.btn_undo.clicked.connect(self.undoRequested)
         self.card.editRequested.connect(self._on_card_edit)
         self.card.clear()
         self._follow = True
+        self._follow_saved: bool | None = None      # 拖动时暂时关掉跟随
 
     # ---------------- 对外 ----------------
 
@@ -598,17 +740,62 @@ class TimelinePage(QWidget):
         self.cueSelected.emit(idx)
 
     def _on_cue(self, idx: int) -> None:
-        """单击语音段：选中 + 打开浮层编辑，不播放（播放交给左上角按钮或双击）。"""
+        """单击语音段：只选中、把浮层换成这一条。不播放，也不进编辑。
+
+        焦点留在轴上，接着按 Enter 试听、空格播放 —— 以前点一下就把焦点送进
+        文本框，接着按空格会把空格敲进原文里。
+        """
         cue = next((c for c in self.track.cues if c.idx == idx), None)
-        self.track.set_selected(idx)
-        if cue is not None and self.track.pps < 30:
+        if cue is None:
+            return
+        if self.track.pps < 30:
             # 全览时一句只有十几像素，点了就放大到能读清原文，再滚过去
             span = max(0.6, cue.end - cue.start)
             self.track.set_pps(max(self.track.pps, 96.0 / span))
             self._scroll_to(cue.start)
-        if cue is not None:
-            self.card.begin_edit(cue)
+        self.show_cue(idx)
+        self.track.setFocus()
         self.cueSelected.emit(idx)
+
+    # ---------------- 缩放 / 平移 / 拖拽时间 ----------------
+
+    def _zoom_at(self, factor: float, anchor: float) -> None:
+        """缩放但让 anchor 秒数停在视口原处，不然内容会从眼前溜走。"""
+        bar = self.scroll.horizontalScrollBar()
+        old_x = self.track.x_of(anchor) - bar.value()
+        self.track.zoom(factor)
+        bar.setValue(max(0, min(bar.maximum(), int(self.track.x_of(anchor) - old_x))))
+
+    def _zoom_center(self, factor: float) -> None:
+        """工具条上的 ＋/－：拿视口中心当锚点。"""
+        bar = self.scroll.horizontalScrollBar()
+        center = bar.value() + self.scroll.viewport().width() // 2
+        self._zoom_at(factor, self.track.sec_at(center))
+
+    def _pan(self, dx: int) -> None:
+        bar = self.scroll.horizontalScrollBar()
+        bar.setValue(max(0, min(bar.maximum(), bar.value() + dx)))
+
+    def _drag_started(self, idx: int) -> None:
+        """拖动期间别让播放头把视口滚走，否则手感会漂。"""
+        self._follow_saved = self._follow
+        self._follow = False
+        self.cueDragStarted.emit(idx)
+
+    def _on_times_changed(self, idx: int) -> None:
+        """拖完了：浮层时间标签跟着改，再交给主窗口落数据。"""
+        cue = next((c for c in self.track.cues if c.idx == idx), None)
+        if cue is None:
+            return
+        if getattr(self, "_follow_saved", None) is not None:
+            self._follow, self._follow_saved = self._follow_saved, None
+        if self.card.editing:
+            self.card.end_edit(commit=True)
+        if getattr(self.card, "_idx", 0) == idx:
+            self.card.refresh(cue)
+        else:
+            self.show_cue(idx)          # 拖的和浮层不是同一条：换过来
+        self.cueTimesChanged.emit(idx)
 
     def _on_card_closed(self) -> None:
         # 收起编辑面板，回到"跟随播放"的只读状态
