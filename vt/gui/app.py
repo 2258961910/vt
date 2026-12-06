@@ -18,6 +18,7 @@ from ..config import AppConfig, output_dir_for
 from ..history import RunRecord, list_runs, load_run
 from ..cues import Cue, render_srt
 from ..media import probe
+from .dpi import font as ui_font, px as ui_px
 from .history import HistoryDialog
 from .player import VideoPreview
 from .runner import PipelineThread, ResegThread, RetransThread
@@ -97,8 +98,8 @@ class MainWindow(QMainWindow):
         self._tl_timer.timeout.connect(self._sync_timeline)
 
         self.setWindowTitle("视频字幕翻译")
-        self.resize(1180, 760)
-        self.setMinimumSize(1040, 660)
+        self.resize(ui_px(1180), ui_px(790))   # 略高于 760：字号放大后左栏不至于挤到出滚动条
+        self.setMinimumSize(ui_px(1040), ui_px(660))
         self.setAcceptDrops(True)
 
         self._build()
@@ -360,7 +361,7 @@ class MainWindow(QMainWindow):
     def _build_left(self) -> QWidget:
         card = QWidget()
         card.setObjectName("Card")
-        card.setFixedWidth(304)
+        card.setFixedWidth(ui_px(304))
         box = QVBoxLayout(card)
         box.setContentsMargins(14, 12, 8, 12)
         box.setSpacing(10)
@@ -405,7 +406,7 @@ class MainWindow(QMainWindow):
             ibox.addWidget(row)
 
         self.bar = QProgressBar()
-        self.bar.setFixedHeight(4)
+        self.bar.setFixedHeight(ui_px(4))
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
@@ -442,8 +443,8 @@ class MainWindow(QMainWindow):
         self.log = QPlainTextEdit()
         self.log.setObjectName("Log")
         self.log.setReadOnly(True)
-        self.log.setMinimumHeight(118)
-        self.log.setMaximumHeight(200)      # 展开时别把上面的流程和画面挤没
+        self.log.setMinimumHeight(ui_px(118))
+        self.log.setMaximumHeight(ui_px(200))      # 展开时别把上面的流程和画面挤没
         self.log.setFrameShape(QPlainTextEdit.Shape.NoFrame)
         self.log.document().setMaximumBlockCount(600)
         self.log.hide()
@@ -562,7 +563,7 @@ class MainWindow(QMainWindow):
         hh.setStretchLastSection(True)
         t.setColumnWidth(0, 44)
         t.setColumnWidth(1, 152)
-        t.verticalHeader().setDefaultSectionSize(34)
+        t.verticalHeader().setDefaultSectionSize(ui_px(34))
         t.itemChanged.connect(self.on_item_changed)
         t.cellClicked.connect(self.on_cell_clicked)
         t.cellDoubleClicked.connect(self.on_cell_double_clicked)
@@ -1646,8 +1647,8 @@ class MainWindow(QMainWindow):
                 h = self.table.rowHeight(r)
                 if h > cap:
                     self.table.setRowHeight(r, cap)
-                elif h < 34:
-                    self.table.setRowHeight(r, 34)
+                elif h < ui_px(34):
+                    self.table.setRowHeight(r, ui_px(34))
 
     def _fit_row(self, r: int, cap: int = 76) -> None:
         if 0 <= r < self.table.rowCount():
@@ -1662,8 +1663,8 @@ class MainWindow(QMainWindow):
 
         tm = QTableWidgetItem(f"{short_ts(cue.start)} → {short_ts(cue.end)}")
         tm.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-        tm.setForeground(QColor("#6e7681"))
-        tm.setFont(QFont("Consolas", 9))
+        tm.setForeground(QColor("#5f6772"))
+        tm.setFont(ui_font(12, family="Consolas"))
 
         src = QTableWidgetItem(cue.text)
         src.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)

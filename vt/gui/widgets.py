@@ -11,6 +11,8 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
                              QVBoxLayout, QWidget)
 
+from .dpi import px as ui_px
+
 STATE_COLORS = {
     "pending": "#c6ccd6",
     "running": "#2f6fed",
@@ -33,13 +35,14 @@ class StepRow(QWidget):
     def __init__(self, name: str, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(26)
+        self.setFixedHeight(ui_px(26))
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         self.dot = QLabel(STATE_MARKS["pending"])
-        self.dot.setFixedWidth(14)
-        self.dot.setStyleSheet(f"color:{STATE_COLORS['pending']}; font-size:12px;")
+        self.dot.setFixedWidth(ui_px(14))
+        self.dot.setStyleSheet(
+            f"color:{STATE_COLORS['pending']}; font-size:{ui_px(12)}px;")
         self.name = QLabel(name)
         self.name.setObjectName("StepName")
         self.note = QLabel("")
@@ -53,7 +56,8 @@ class StepRow(QWidget):
 
     def set_state(self, state: str, note: str = "") -> None:
         self.dot.setText(STATE_MARKS.get(state, "○"))
-        self.dot.setStyleSheet(f"color:{STATE_COLORS.get(state, '#c6ccd6')}; font-size:12px;")
+        self.dot.setStyleSheet(
+            f"color:{STATE_COLORS.get(state, '#c6ccd6')}; font-size:{ui_px(12)}px;")
         self.note.setText(note)
         muted = "#1f2328" if state in ("running", "done") else "#9aa3af"
         self.name.setStyleSheet(f"color:{muted};")
@@ -70,10 +74,11 @@ class FileCard(QWidget):
         box.setSpacing(10)
 
         self.thumb = QLabel()
-        self.thumb.setFixedHeight(96)
+        self.thumb.setFixedHeight(ui_px(96))
         self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.thumb.setStyleSheet(
-            "background:#f0f2f5; border-radius:8px; color:#9aa3af; font-size:12px;")
+            "background:#f0f2f5; border-radius:8px; color:#7b8494;"
+            f" font-size:{ui_px(12)}px;")
         self.thumb.setText("未选择文件")
         box.addWidget(self.thumb)
 

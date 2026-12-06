@@ -11,10 +11,11 @@ import bisect
 
 from PyQt6.QtCore import (QElapsedTimer, QPoint, QPointF, QRectF, Qt, QTimer,
                           pyqtSignal)
-from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF)
+from PyQt6.QtGui import (QColor, QFontMetrics, QPainter, QPen, QPolygonF)
 from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QScrollArea,
                              QSizePolicy, QToolTip, QVBoxLayout, QWidget)
 
+from .dpi import font as ui_font
 from .overlay import CueOverlay
 
 TOP = 4              # 语音段离顶边的距离
@@ -86,11 +87,10 @@ class TimelineWidget(QWidget):
         self._tip_text = ""
         self._viewport = 600
         self._manual_zoom = False
-        self._f_axis = QFont()
-        self._f_axis.setPointSizeF(max(7.5, self._f_axis.pointSizeF() - 1.5))
+        # 刻度和块内文字都用像素字号：缩放后不会出现 .5 像素的字
+        self._f_axis = ui_font(11)
         # 语音段里内嵌的原文：比刻度字大一点，压在 22px 高的色块里还能居中
-        self._f_seg = QFont()
-        self._f_seg.setPointSizeF(max(7.5, self._f_seg.pointSizeF() - 0.5))
+        self._f_seg = ui_font(12)
         self.setMouseTracking(True)
         self.setFixedHeight(TRACK_H)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -226,9 +226,7 @@ class TimelineWidget(QWidget):
 
         if not self.cues:
             p.setPen(QColor(C_MUTED))
-            f = QFont(self._f_seg)
-            f.setPointSizeF(f.pointSizeF() + 1)
-            p.setFont(f)
+            p.setFont(ui_font(13))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
                        "还没有识别结果：导入视频后，这里会按时间铺开每一句")
             return

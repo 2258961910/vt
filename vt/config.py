@@ -127,6 +127,12 @@ class SubtitleConfig:
 
 
 @dataclass
+class UiConfig:
+    # 界面缩放：0 = 跟着显示器密度自动（4K/200% 放大半档），也可写 1.1 / 1.25 微调
+    scale: float = 0.0
+
+
+@dataclass
 class AppConfig:
     translate: TranslateConfig = field(default_factory=TranslateConfig)
     cache: CacheConfig = field(default_factory=CacheConfig)
@@ -134,6 +140,7 @@ class AppConfig:
     media: MediaConfig = field(default_factory=MediaConfig)
     asr: AsrConfig = field(default_factory=AsrConfig)
     subtitle: SubtitleConfig = field(default_factory=SubtitleConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
     root: Path = field(default_factory=Path.cwd)
 
     def resolve_path(self, p: str) -> Path:
@@ -168,6 +175,7 @@ SECTIONS = {
     "media": MediaConfig,
     "asr": AsrConfig,
     "subtitle": SubtitleConfig,
+    "ui": UiConfig,
 }
 
 

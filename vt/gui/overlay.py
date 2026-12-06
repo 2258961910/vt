@@ -16,6 +16,8 @@ from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PyQt6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
                              QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
+from .dpi import font as ui_font, px as ui_px
+
 BG = QColor(11, 15, 22, 216)
 BORDER = QColor(255, 255, 255, 34)
 INK = "#eef2f8"
@@ -65,10 +67,8 @@ def fmt(sec: float) -> str:
 
 
 def _font(size: float, bold: bool = False) -> QFont:
-    f = QFont()
-    f.setPointSizeF(size)
-    f.setBold(bold)
-    return f
+    """按像素字号取，跟着显示器密度缩放（见 dpi.py）。"""
+    return ui_font(size, bold=bold)
 
 
 class CueOverlay(QWidget):
@@ -98,11 +98,13 @@ class CueOverlay(QWidget):
         self._full_src = ""
         self._full_tr = ""
 
-        self._f_tag = _font(9.0, True)
-        self._f_when = _font(8.5)
-        self._f_cap = _font(8.0)
-        self._f_src = _font(9.5)
-        self._f_tr = _font(10.5)
+        # 12 / 11 / 11 / 13 / 14 px ≈ 原 9 / 8.5 / 8 / 9.5 / 10.5 pt，
+        # 换成像素是为了缩放后不出现 .5 像素的字
+        self._f_tag = _font(12, True)
+        self._f_when = _font(11)
+        self._f_cap = _font(11)
+        self._f_src = _font(13)
+        self._f_tr = _font(14)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 9, 14, 10)
@@ -124,7 +126,7 @@ class CueOverlay(QWidget):
         self.tip.setFont(self._f_cap)
         self.btn_close = QPushButton("✕")
         self.btn_close.setObjectName("OvClose")
-        self.btn_close.setFixedSize(20, 18)
+        self.btn_close.setFixedSize(ui_px(20), ui_px(18))
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close.setToolTip("收起（Esc）")
         head.addWidget(self.tag)
@@ -168,11 +170,11 @@ class CueOverlay(QWidget):
         eb.setSpacing(4)
         self.ed_src = QPlainTextEdit()
         self.ed_src.setObjectName("OvEdit")
-        self.ed_src.setFixedHeight(42)
+        self.ed_src.setFixedHeight(ui_px(42))
         self.ed_src.setPlaceholderText("ASR 识别出的原文")
         self.ed_tr = QPlainTextEdit()
         self.ed_tr.setObjectName("OvEdit")
-        self.ed_tr.setFixedHeight(42)
+        self.ed_tr.setFixedHeight(ui_px(42))
         self.ed_tr.setPlaceholderText("译文")
         for ed in (self.ed_src, self.ed_tr):
             ed.setFont(self._f_src)
@@ -185,7 +187,7 @@ class CueOverlay(QWidget):
             cap = QLabel(cap_text)
             cap.setObjectName("OvCap")
             cap.setFont(self._f_cap)
-            cap.setFixedWidth(28)
+            cap.setFixedWidth(ui_px(28))
             line.addWidget(cap, 0, Qt.AlignmentFlag.AlignTop)
             line.addWidget(ed, 1)
             eb.addLayout(line)

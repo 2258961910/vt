@@ -129,3 +129,8 @@ path = ".cache/translations.db"
 [glossary]
 # 术语表路径: 每行 原文=译文，或 csv: 原文,译文
 path = ""
+
+[ui]
+# 界面缩放：0 = 跟着显示器密度自动走（4K / 200% 会放大半档，字更清楚）
+# 觉得字还小就写 1.1、1.2；环境变量 VT_UI_SCALE 优先，改完重启生效
+scale = 0

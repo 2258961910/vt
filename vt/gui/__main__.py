@@ -16,8 +16,9 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QApplication
 
 from ..config import load_config
+from . import dpi
 from .app import MainWindow
-from .style import QSS
+from .style import stylesheet
 
 DEMO = [
     (0.24, 3.90, "Good evening, and thank you for coming out tonight.",
@@ -87,15 +88,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args(argv)
 
+    # 缩放策略是进程级的，必须在 QApplication 之前定下来
+    dpi.apply_policy()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("视频字幕翻译")
     app.setStyle("Fusion")
-    app.setFont(QFont("Microsoft YaHei UI", 9))
-    app.setStyleSheet(QSS)
 
     root = Path(__file__).resolve().parents[2]
     cfg_path = root / "config.toml"
     cfg = load_config(str(cfg_path))
+
+    dpi.set_scale(cfg.ui.scale)          # 0 = 跟着显示器密度自动走
+    base = QFont("Microsoft YaHei UI")
+    base.setPixelSize(dpi.px(13))
+    app.setFont(base)
+    app.setStyleSheet(stylesheet(dpi.ui_scale()))
+
     win = MainWindow(cfg, cfg_path)
     win.show()
 

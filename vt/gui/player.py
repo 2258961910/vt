@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QSizePolicy,
                              QVBoxLayout, QWidget)
 
 from ..playback import SegmentWindow
+from .dpi import px as ui_px
 
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts", ".m4v", ".wmv"}
 
@@ -44,7 +45,7 @@ class VideoSurface(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("PlayerView")
-        self.setMinimumHeight(96)
+        self.setMinimumHeight(ui_px(96))
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._frame: QImage | None = None
         self._dock: QWidget | None = None
@@ -133,7 +134,7 @@ class VideoPreview(QWidget):
         # 左栏宽度有限，宁可让日志收缩，也别把画面挤出去
         self._compact = True
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(FULL_H)
+        self.setFixedHeight(ui_px(FULL_H))
         box.addWidget(self.view, 1)
 
         self.audio = QAudioOutput(self)
@@ -156,7 +157,7 @@ class VideoPreview(QWidget):
         dl.setSpacing(6)
         self.btn_play = QPushButton("▶")
         self.btn_play.setObjectName("PlayBtn")
-        self.btn_play.setFixedSize(24, 24)
+        self.btn_play.setFixedSize(ui_px(24), ui_px(24))
         self.btn_play.setToolTip("播放 / 暂停")
         self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_play.clicked.connect(self.toggle)
@@ -179,7 +180,7 @@ class VideoPreview(QWidget):
         # 纯音频没有画面，即使在大视图里也只留一条内嵌控制条
         audio_only = self.media_path is not None and not self.has_video
         if self._compact or audio_only:
-            h = VIEW_H if self.has_video else BAR_H
+            h = ui_px(VIEW_H) if self.has_video else ui_px(BAR_H)
             self.view.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             self.view.setMinimumHeight(h)
             self.view.setMaximumHeight(h)
@@ -188,10 +189,10 @@ class VideoPreview(QWidget):
             self.setFixedHeight(h)
         else:
             self.view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            self.view.setMinimumHeight(120)
+            self.view.setMinimumHeight(ui_px(120))
             self.view.setMaximumHeight(16777215)
             self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            self.setMinimumHeight(200)
+            self.setMinimumHeight(ui_px(200))
             self.setMaximumHeight(16777215)
         self.view.setVisible(self.media_path is not None)
         self.updateGeometry()
