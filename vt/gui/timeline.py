@@ -13,7 +13,7 @@ from PyQt6.QtCore import (QElapsedTimer, QPoint, QPointF, QRectF, Qt, QTimer,
                           pyqtSignal)
 from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF)
 from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                             QSizePolicy, QVBoxLayout, QWidget)
+                             QSizePolicy, QToolTip, QVBoxLayout, QWidget)
 
 from .overlay import CueOverlay
 
@@ -81,6 +81,8 @@ class TimelineWidget(QWidget):
         self._hover = 0
         self._hover_edge = ""
         self._drag: dict | None = None
+        self._tip_idx = 0                 # 当前弹着提示的是哪条，同一块内移动不重弹
+        self._tip_text = ""
         self._viewport = 600
         self._manual_zoom = False
         self._f_axis = QFont()
@@ -94,7 +96,9 @@ class TimelineWidget(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # 点一下就拿到焦点，←/→/空格/Enter 才能在轴上用；焦点跑到浮层输入框时自然失效
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setToolTip("←/→ 上一条下一条 · Enter 试听 · 空格播放/暂停 · 右键更多")
+        # 注意：别给轴设 setToolTip()。块上的原文/译文提示是手写的 QToolTip，
+        # 控件自带的 tooltip 会跟它轮流冒出来，看起来就是"一直闪"。快捷说明
+        # 改挂在下方状态行上（见 TimelinePage）。
 
     # ---------------- 数据 ----------------
 
@@ -369,26 +373,42 @@ class TimelineWidget(QWidget):
             else:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
             self.update()
-        if idx and not d:
-            self._show_cue_tip(idx, event.globalPosition().toPoint())
+        if d is None:
+            if idx:
+                self._show_cue_tip(idx, event.globalPosition().toPoint())
+            else:
+                self._hide_cue_tip()
         super().mouseMoveEvent(event)
 
     def _show_cue_tip(self, idx: int, pos) -> None:
+        """块上显示原文/译文。同一条、同样的字不重复弹。
+
+        每次鼠标移动都 showText 会让 Qt 反复隐藏再重建提示，看起来在闪；
+        而且会和控件自带的 tooltip 轮流冒出来，所以才把 setToolTip 挪走了。
+        传整条轴的矩形，提示在轴内移动时就不会自己消失。
+        """
         c = next((x for x in self.cues if x.idx == idx), None)
         if c is None:
             return
         text = f"{fmt(c.start)} – {fmt(c.end)}（{c.end - c.start:.1f}s）\n{c.text}"
         if (c.translation or "").strip():
             text += f"\n{c.translation}"
-        from PyQt6.QtWidgets import QToolTip
-        QToolTip.showText(pos, text, self)
+        if idx == self._tip_idx and text == self._tip_text:
+            return
+        self._tip_idx, self._tip_text = idx, text
+        QToolTip.showText(pos, text, self, self.rect())
+
+    def _hide_cue_tip(self, *, force: bool = False) -> None:
+        if not force and not (self._tip_idx or self._tip_text):
+            return
+        self._tip_idx, self._tip_text = 0, ""
+        QToolTip.hideText()
 
     def _drag_tip(self, idx: int, pos) -> None:
         """拖动时跟着光标报时间：不看刻度也知道拖到几秒了。"""
         c = next((x for x in self.cues if x.idx == idx), None)
         if c is None:
             return
-        from PyQt6.QtWidgets import QToolTip
         QToolTip.showText(pos, f"{fmt(c.start)} – {fmt(c.end)}  ·  "
                                f"{c.end - c.start:.1f}s", self)
 
@@ -396,11 +416,13 @@ class TimelineWidget(QWidget):
         if self._hover:
             self._hover, self._hover_edge = 0, ""
             self.update()
+        self._hide_cue_tip(force=True)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        self._hide_cue_tip(force=True)      # 按下去就别让原文提示挡着拖动
         x = event.position().x()
         idx = self.cue_at_x(x)
         d = {"mode": "pan", "idx": idx, "edge": "", "x0": x,
@@ -421,6 +443,7 @@ class TimelineWidget(QWidget):
         d, self._drag = self._drag, None
         if d is None:
             return
+        self._hide_cue_tip(force=True)      # 拖完把时间提示收掉
         if d["active"]:
             if d["mode"] != "pan":
                 self.cueTimesChanged.emit(d["idx"])       # 拖完了，app 落数据、刷新表格
@@ -573,6 +596,8 @@ class TimelinePage(QWidget):
         tools.setSpacing(6)
         self.caption = QLabel("")            # 状态行（识别中/已译多少）；标题在面板表头
         self.caption.setObjectName("Muted")
+        # 快捷说明挂在状态行上：轴上那块地方留给每句的原文/译文提示
+        self.caption.setToolTip("←/→ 上一条下一条 · Enter 试听 · 空格播放/暂停 · 右键更多")
         self.progress = QLabel("")
         self.progress.setObjectName("Muted")
         self.btn_fit = QPushButton("适应")
