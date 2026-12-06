@@ -140,9 +140,14 @@ class TimelineWidget(QWidget):
             self._resize_canvas()
 
     def zoom(self, factor: float, anchor_sec: float | None = None) -> None:
-        anchor = self.position if anchor_sec is None else anchor_sec
+        target = self.pps * factor
+        if target <= self._fit_pps() + 1e-9:
+            # 缩到底就等于"适应"：再缩下去只是右边多一块留白，没有信息
+            self._manual_zoom = False
+            self._fit()
+            return
         self._manual_zoom = True
-        self.pps = min(MAX_PPS, max(MIN_PPS, self.pps * factor))
+        self.pps = min(MAX_PPS, max(MIN_PPS, target))
         self._resize_canvas()
         self.update()
 
@@ -157,14 +162,15 @@ class TimelineWidget(QWidget):
         self._resize_canvas()
         self.update()
 
-    def _fit(self) -> None:
+    def _fit_pps(self) -> float:
+        """铺满一屏所需的每秒像素数（也就是缩放的底线）。"""
         if self.duration <= 0:
             # 还不知道多长：先给个正常密度，等 set_duration 再算
-            self.pps = 6.0
-            self._resize_canvas()
-            return
-        dur = self.duration
-        self.pps = min(MAX_PPS, max(MIN_PPS, (self._viewport - PAD * 2) / dur))
+            return 6.0
+        return min(MAX_PPS, max(MIN_PPS, (self._viewport - PAD * 2) / self.duration))
+
+    def _fit(self) -> None:
+        self.pps = self._fit_pps()
         self._resize_canvas()
 
     def _resize_canvas(self) -> None:
