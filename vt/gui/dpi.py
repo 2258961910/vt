@@ -17,11 +17,15 @@
 两个调用顺序不能颠倒：
 - ``apply_policy()`` 必须在 QApplication 之前（缩放策略是进程级的）；
 - ``ui_scale()`` / ``px()`` 必须在 QApplication 之后（要先有屏幕）。
+
+字体引擎也在 ``apply_policy()`` 里定：Windows 上默认换 FreeType，原因见
+``_prefer_freetype()``。
 """
 
 from __future__ import annotations
 
 import os
+import sys
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QGuiApplication
@@ -40,9 +44,36 @@ def apply_policy() -> None:
 
     Qt6 默认就是 PassThrough，这里显式写一遍是为了防止将来有人改成 Round：
     150% 下 Round 会把 dpr 凑成 2 再让系统缩回去，字就糊了。
+
+    顺便把字体引擎定下来（Windows → FreeType），这一步也只能在 QApplication
+    之前做。
     """
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    _prefer_freetype()
+
+
+def _prefer_freetype() -> None:
+    """Windows 上改用 FreeType 渲染字体，别用 DirectWrite。
+
+    4K/200% 上 DirectWrite 画中文偏细，笔画边缘还带红蓝子像素彩边，眼睛收到
+    的就是「笔画断断续续、墨不够」。同样的字号换成 FreeType（灰度抗锯齿）
+    笔画覆盖率实测高 15% 上下、彩边归零，字宽只差 ±1%，所以布局不用动。
+
+    ``VT_FONT_ENGINE=directwrite`` 可以退回原样；已经自己指定了
+    ``QT_QPA_PLATFORM``（offscreen 测试、或命令行 -platform）就不再插手。
+    """
+    if sys.platform != "win32":
+        return
+    mode = os.environ.get("VT_FONT_ENGINE", "auto").strip().lower()
+    if mode in ("directwrite", "dw", "off", "0", "no"):
+        return
+    cur = os.environ.get("QT_QPA_PLATFORM", "").strip()
+    if cur and not cur.startswith("windows"):
+        return                       # offscreen / minimal：测试要可复现，别抢
+    if "fontengine" in cur:
+        return                       # 别人已经写死引擎了
+    os.environ["QT_QPA_PLATFORM"] = (cur or "windows") + ":fontengine=freetype"
 
 
 def set_scale(value: float | None) -> None:

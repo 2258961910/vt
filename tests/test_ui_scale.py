@@ -6,6 +6,7 @@
 
 import os
 import re
+import sys
 import unittest
 
 # 必须在建 QApplication 之前定：真屏幕上 dpr 是 2，自动档会变 1.08，
@@ -111,6 +112,43 @@ class StylesheetTest(unittest.TestCase):
         css = stylesheet(1.5)
         self.assertIn("width: 15px", css)          # 滚动条 10 → 15
         self.assertIn("border-radius: 15px", css)  # 卡片 10 → 15
+
+
+class FontEngineTest(unittest.TestCase):
+    """Windows 上默认走 FreeType：DirectWrite 在 200% 下把中文画得太细。"""
+
+    def setUp(self) -> None:
+        self._saved = {k: os.environ.get(k) for k in ("QT_QPA_PLATFORM", "VT_FONT_ENGINE")}
+        for k in ("QT_QPA_PLATFORM", "VT_FONT_ENGINE"):
+            os.environ.pop(k, None)
+
+    def tearDown(self) -> None:
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    @unittest.skipUnless(sys.platform == "win32", "只有 Windows 有这两个引擎")
+    def test_defaults_to_freetype(self) -> None:
+        dpi._prefer_freetype()
+        self.assertEqual(os.environ["QT_QPA_PLATFORM"], "windows:fontengine=freetype")
+
+    @unittest.skipUnless(sys.platform == "win32", "只有 Windows 有这两个引擎")
+    def test_can_opt_out(self) -> None:
+        os.environ["VT_FONT_ENGINE"] = "directwrite"
+        dpi._prefer_freetype()
+        self.assertNotIn("QT_QPA_PLATFORM", os.environ)
+
+    def test_offscreen_is_left_alone(self) -> None:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        dpi._prefer_freetype()
+        self.assertEqual(os.environ["QT_QPA_PLATFORM"], "offscreen")
+
+    def test_explicit_engine_wins(self) -> None:
+        os.environ["QT_QPA_PLATFORM"] = "windows:fontengine=gdi"
+        dpi._prefer_freetype()
+        self.assertEqual(os.environ["QT_QPA_PLATFORM"], "windows:fontengine=gdi")
 
 
 if __name__ == "__main__":

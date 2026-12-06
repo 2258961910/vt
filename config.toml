@@ -133,4 +133,6 @@ path = ""
 [ui]
 # 界面缩放：0 = 跟着显示器密度自动走（4K / 200% 会放大半档，字更清楚）
 # 觉得字还小就写 1.1、1.2；环境变量 VT_UI_SCALE 优先，改完重启生效
+# 字体在 Windows 上默认用 FreeType 渲染（中文笔画更实）；想退回系统默认的
+# DirectWrite，设环境变量 VT_FONT_ENGINE=directwrite
 scale = 0
