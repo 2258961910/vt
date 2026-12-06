@@ -1,7 +1,8 @@
-"""时间轴视图：大画面 + 双语字幕带 + 语音段，点哪句看哪句、播哪句。
+"""时间轴视图：大画面 + 一条语音段时间轴，点哪句看哪句、播哪句。
 
-整块只有一条时间轴：字幕带和下方的语音段用同一套 x 坐标（每秒多少像素），
-所以"这段语音"和"这句译文"永远对得上。表格视图仍然保留，菜单里可以切回去。
+每句话就是轴上的一段色块，长度＝时长，原文直接写在块里；译文只在上方浮层里显示，
+不重复一遍。点中某句会把轴放大到读得清原文，同时把浮层切成编辑态。
+表格视图仍然保留，菜单里可以切回去。
 """
 
 from __future__ import annotations
@@ -15,11 +16,10 @@ from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QScrollArea,
 
 from .overlay import CueOverlay
 
-TEXT_H = 62          # 双语字幕带
-GAP_H = 10
+TOP = 4              # 语音段离顶边的距离
 SEG_H = 30           # 语音段
 AXIS_H = 20          # 刻度
-TRACK_H = TEXT_H + GAP_H + SEG_H + AXIS_H
+TRACK_H = TOP + SEG_H + AXIS_H
 PAD = 14             # 左右留白，第一句不会贴着边缘
 MIN_PPS, MAX_PPS = 0.15, 90.0
 
@@ -28,10 +28,8 @@ C_SEG_SEL = "#1c4fd8"
 C_FLAG = "#d97706"       # 需检查
 C_PENDING = "#c7ced9"    # 只有原文 / 待译
 C_PLAY = "#0b8a6b"       # 播放头
-C_INK = "#1f2328"
 C_MUTED = "#6e7681"
 C_LINE = "#eceef2"
-C_HOVER = "#eef3fe"
 
 
 def fmt(sec: float) -> str:
@@ -48,7 +46,7 @@ def fmt_short(sec: float) -> str:
 
 
 class TimelineWidget(QWidget):
-    """上：双语字幕带（按时间排）；下：语音段（长度＝时长×比例）。"""
+    """一条时间轴：语音段（长度＝时长×比例）+ 刻度。原文写在段里，译文看浮层。"""
 
     cueClicked = pyqtSignal(int)         # 第几条（1 起）
     cueDoubleClicked = pyqtSignal(int)   # 双击：只播这一句
@@ -65,9 +63,6 @@ class TimelineWidget(QWidget):
         self._hover = 0
         self._viewport = 600
         self._manual_zoom = False
-        self._f_src = QFont()
-        self._f_tr = QFont()
-        self._f_tr.setBold(False)
         self._f_axis = QFont()
         self._f_axis.setPointSizeF(max(7.5, self._f_axis.pointSizeF() - 1.5))
         # 语音段里内嵌的原文：比刻度字大一点，压在 22px 高的色块里还能居中
@@ -197,71 +192,21 @@ class TimelineWidget(QWidget):
 
         if not self.cues:
             p.setPen(QColor(C_MUTED))
-            f = QFont(self._f_tr)
+            f = QFont(self._f_seg)
             f.setPointSizeF(f.pointSizeF() + 1)
             p.setFont(f)
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
                        "还没有识别结果：导入视频后，这里会按时间铺开每一句")
             return
 
-        self._paint_texts(p)
         self._paint_segments(p)
         self._paint_axis(p)
         self._paint_playhead(p)
 
-    def _paint_texts(self, p: QPainter) -> None:
-        fm_src = QFontMetrics(self._f_src)
-        fm_tr = QFontMetrics(self._f_tr)
-        # 当前句/选中句的底框要盖住邻居，必须最后画；否则后面的句子会压在它脸上
-        hot = self.selected or self.current
-        order = [i for i, c in enumerate(self.cues) if c.idx != hot]
-        order += [i for i, c in enumerate(self.cues) if c.idx == hot]
-        for i in order:
-            c = self.cues[i]
-            x0 = self.x_of(c.start)
-            if x0 > self.width():
-                continue
-            nxt = self.x_of(self.cues[i + 1].start) if i + 1 < len(self.cues) else self.width()
-            # 最后一条别用它到画布末端的距离当宽度，否则会横着写一大片
-            limit = (c.end - c.start) * self.pps + 80
-            room = max(0, min(nxt - x0 - 6, limit, 340))
-            # 全览时一句只有十几像素，只给"正在播的/点中的"那一条让位写字，
-            # 否则整条带子会变成"我…他…"的省略号墙
-            if room < 70 and c.idx != hot:
-                continue
-            if c.idx == hot and room < 70:
-                # 挤的时候允许盖住后面的空白，但不能压到别人已经写在墙上的字
-                room = min(240, max(80, self.width() - x0 - 6))
-
-            # 句子之间留 8px 空隙 + 一条浅竖线，否则前后两句的字会连成一片
-            if c.idx != self.cues[0].idx:
-                p.setPen(QPen(QColor("#e8ebf0"), 1))
-                p.drawLine(QPointF(x0 - 5, 6), QPointF(x0 - 5, TEXT_H - 8))
-                p.setPen(Qt.PenStyle.NoPen)
-            room = max(0, room - 8)
-
-            if c.idx == hot:
-                p.fillRect(QRectF(x0 - 4, 2, room + 8, TEXT_H - 6), QColor(C_HOVER))
-
-            p.setPen(QColor(C_MUTED))
-            p.setFont(self._f_src)
-            src = fm_src.elidedText(c.text or "", Qt.TextElideMode.ElideRight, int(room))
-            p.drawText(QPoint(int(x0), 26), src)
-
-            p.setFont(self._f_tr)
-            tr = (c.translation or "").strip()
-            if tr:
-                p.setPen(QColor(C_INK))
-                p.drawText(QPoint(int(x0), 47),
-                           fm_tr.elidedText(tr, Qt.TextElideMode.ElideRight, int(room)))
-            else:
-                p.setPen(QColor("#9aa3af"))
-                p.drawText(QPoint(int(x0), 47), "翻译中…")
-
     def _seg_rect(self, c) -> QRectF:
         x0 = self.x_of(c.start)
         w = max(4.0, self.x_of(c.end) - x0 - 1)
-        return QRectF(x0, TEXT_H + GAP_H + 4, w, SEG_H - 8)
+        return QRectF(x0, TOP + 4, w, SEG_H - 8)
 
     def _paint_segments(self, p: QPainter) -> None:
         p.setPen(Qt.PenStyle.NoPen)
@@ -282,7 +227,7 @@ class TimelineWidget(QWidget):
                 p.setBrush(QColor(255, 255, 255, 150))
                 p.drawRoundedRect(r, 3.5, 3.5)
 
-            # 译文在浮层和上面的字幕带里都有，段里只放原文：
+            # 段里只放原文：译文在浮层里已经有了
             # 放大后一眼能看出这段在说什么，不用先点开
             pale = c.idx == self.current and c.idx != self.selected
             self._paint_seg_text(p, r, c, color, pale)
@@ -322,7 +267,7 @@ class TimelineWidget(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
 
     def _paint_axis(self, p: QPainter) -> None:
-        y = TEXT_H + GAP_H + SEG_H
+        y = TOP + SEG_H
         p.setPen(QPen(QColor(C_LINE), 1))
         p.drawLine(0, y, self.width(), y)
         p.setFont(self._f_axis)
@@ -350,9 +295,9 @@ class TimelineWidget(QWidget):
         if x < -2 or x > self.width() + 2:
             return
         p.setPen(QPen(QColor(C_PLAY), 1.6))
-        p.drawLine(QPointF(x, TEXT_H - 10), QPointF(x, self.height() - 2))
-        tri = QPolygonF([QPointF(x - 5, TEXT_H - 13), QPointF(x + 5, TEXT_H - 13),
-                         QPointF(x, TEXT_H - 3)])
+        p.drawLine(QPointF(x, TOP - 2), QPointF(x, self.height() - 2))
+        # 顶上的小三角压住段的上沿：段从 TOP+4 开始，三角尖落到 TOP+5
+        tri = QPolygonF([QPointF(x - 5, 0), QPointF(x + 5, 0), QPointF(x, TOP + 5)])
         p.setBrush(QColor(C_PLAY))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawPolygon(tri)
@@ -599,7 +544,7 @@ class TimelinePage(QWidget):
         cue = next((c for c in self.track.cues if c.idx == idx), None)
         self.track.set_selected(idx)
         if cue is not None and self.track.pps < 30:
-            # 全览时一句只有十几像素，点了就放大到能读清双语，再滚过去
+            # 全览时一句只有十几像素，点了就放大到能读清原文，再滚过去
             span = max(0.6, cue.end - cue.start)
             self.track.set_pps(max(self.track.pps, 96.0 / span))
             self._scroll_to(cue.start)
