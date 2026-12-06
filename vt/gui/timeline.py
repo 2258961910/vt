@@ -23,8 +23,9 @@ AXIS_H = 20          # 刻度
 TRACK_H = TOP + SEG_H + AXIS_H
 PAD = 14             # 左右留白，第一句不会贴着边缘
 MIN_PPS, MAX_PPS = 0.15, 90.0
-DRAG_PX = 3          # 按下到松开移动超过这么多像素才算拖动
+DRAG_PX = 10         # 死区：移动不到这么多像素算点击，别一抖就把整句挪走
 EDGE_PX = 6          # 色块左右这几像素是改时间的把手
+MIN_DRAG_W = 12      # 比这还窄的块只能点，拖不动（长视频全览时一句就几像素）
 MIN_CUE = 0.20       # 拖到最短保留 0.2 秒：再短就没法读了
 
 C_SEG = "#2f6fed"        # 已译：明显的主色
@@ -342,8 +343,11 @@ class TimelineWidget(QWidget):
         d = self._drag
         if d is not None and (event.buttons() & Qt.MouseButton.LeftButton):
             dx = x - d["x0"]
-            if not d["active"] and abs(dx) >= DRAG_PX:
+            if (not d["active"] and d["mode"] != "none"
+                    and abs(dx) >= DRAG_PX):
                 d["active"] = True
+                # 死区这段位移不算：块从激活处起算，不会"啪"地跳到鼠标前面
+                d["d0"] = dx
                 if d["mode"] != "pan":
                     self.cueDragStarted.emit(d["idx"])     # app 在这里存撤销快照
                     self.setCursor(Qt.CursorShape.SizeHorCursor if d["mode"] == "times"
@@ -355,7 +359,7 @@ class TimelineWidget(QWidget):
                         self.panRequested.emit(-step)      # 往右拖 → 视口往回走
                         d["x0"] += step
                 else:
-                    self._drag_times(dx)
+                    self._drag_times(dx - d.get("d0", 0.0))
                     self._drag_tip(d["idx"], event.globalPosition().toPoint())
                 self.update()
                 return
@@ -426,12 +430,17 @@ class TimelineWidget(QWidget):
         x = event.position().x()
         idx = self.cue_at_x(x)
         d = {"mode": "pan", "idx": idx, "edge": "", "x0": x,
-             "start0": 0.0, "end0": 0.0, "active": False}
+             "start0": 0.0, "end0": 0.0, "active": False, "d0": 0.0}
         if idx:
             c = next(c for c in self.cues if c.idx == idx)
-            d["edge"] = self._edge_at(idx, x)
-            d["mode"] = "times" if d["edge"] else "move"
-            d["start0"], d["end0"] = c.start, c.end
+            if self._seg_rect(c).width() < MIN_DRAG_W:
+                # 长视频全览时一句只剩一两像素：拖它只会把时间改得莫名其妙，
+                # 老老实实当点击用（放大后再拖）
+                d["mode"] = "none"
+            else:
+                d["edge"] = self._edge_at(idx, x)
+                d["mode"] = "times" if d["edge"] else "move"
+                d["start0"], d["end0"] = c.start, c.end
             self.selected = idx          # 按下去先高亮：拖动中不换浮层，别让轴跳缩放
             self.update()
         self._drag = d

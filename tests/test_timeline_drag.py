@@ -20,7 +20,7 @@ from PyQt6.QtGui import QMouseEvent, QWheelEvent             # noqa: E402
 from PyQt6.QtWidgets import QApplication                     # noqa: E402
 
 from vt.cues import Cue                                      # noqa: E402
-from vt.gui.timeline import MIN_CUE, TimelineWidget          # noqa: E402
+from vt.gui.timeline import (DRAG_PX, MIN_CUE, TimelineWidget)  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -45,11 +45,12 @@ def mouse(w: TimelineWidget, kind, x: float, *, buttons=LEFT, y: int = Y) -> Non
 
 
 def drag(w: TimelineWidget, from_x: float, to_x: float) -> list:
-    """按下去挪到 to_x 再松手，返回 cueTimesChanged 收到的编号。"""
+    """按下去先跨过死区、再挪到 to_x 松手，返回 cueTimesChanged 收到的编号。"""
     got: list[int] = []
     w.cueTimesChanged.connect(got.append)
     mouse(w, QEvent.Type.MouseButtonPress, from_x)
-    mouse(w, QEvent.Type.MouseMove, (from_x + to_x) / 2, buttons=LEFT)
+    step = DRAG_PX + 1 if to_x >= from_x else -(DRAG_PX + 1)
+    mouse(w, QEvent.Type.MouseMove, from_x + step, buttons=LEFT)   # 越过死区
     mouse(w, QEvent.Type.MouseMove, to_x, buttons=LEFT)
     mouse(w, QEvent.Type.MouseButtonRelease, to_x, buttons=Qt.MouseButton.NoButton)
     return got
@@ -64,7 +65,9 @@ class DragMoveTest(unittest.TestCase):
         self.assertEqual(got, [2])
         self.assertAlmostEqual(cue.end - cue.start, span, places=2)   # 时长不变
         self.assertGreater(cue.start, 4.0)
-        self.assertAlmostEqual(cue.start, 4.0 + 40 / w.pps, places=2)
+        # 死区那 10px 不算，真正生效的是激活之后的位移
+        self.assertAlmostEqual(cue.start, 4.0 + (40 - (DRAG_PX + 1)) / w.pps,
+                              places=2)
 
     def test_drag_body_cannot_go_before_zero(self) -> None:
         w = track()
@@ -108,6 +111,54 @@ class ClickAndPanTest(unittest.TestCase):
         mouse(w, QEvent.Type.MouseButtonPress, w.x_of(5.5))
         mouse(w, QEvent.Type.MouseButtonRelease, w.x_of(5.5), buttons=Qt.MouseButton.NoButton)
         self.assertEqual(got, [2])
+
+    def test_jitter_inside_dead_zone_counts_as_click(self) -> None:
+        """手抖 6px 不该把一句挪走。"""
+        w = track()
+        cue = w.cues[1]
+        start0, end0 = cue.start, cue.end
+        clicked: list[int] = []
+        changed: list[int] = []
+        w.cueClicked.connect(clicked.append)
+        w.cueTimesChanged.connect(changed.append)
+        mouse(w, QEvent.Type.MouseButtonPress, w.x_of(5.5))
+        mouse(w, QEvent.Type.MouseMove, w.x_of(5.5) + 6, buttons=LEFT)
+        mouse(w, QEvent.Type.MouseButtonRelease, w.x_of(5.5) + 6,
+              buttons=Qt.MouseButton.NoButton)
+        self.assertEqual((cue.start, cue.end), (start0, end0))
+        self.assertEqual(clicked, [2])
+        self.assertEqual(changed, [])
+
+    def test_dead_zone_does_not_jump_cue(self) -> None:
+        """刚越过阈值的那一刻，块不应已经跟着移位（以前会跳 3px）。"""
+        w = track()
+        cue = w.cues[1]
+        start0 = cue.start
+        mouse(w, QEvent.Type.MouseButtonPress, w.x_of(5.5))
+        mouse(w, QEvent.Type.MouseMove, w.x_of(5.5) + DRAG_PX, buttons=LEFT)
+        self.assertAlmostEqual(cue.start, start0, places=4)
+
+    def test_narrow_cue_is_click_only(self) -> None:
+        """长视频全览时一句只剩几像素：拖它没意义，只当点击。"""
+        w = TimelineWidget()
+        w.set_viewport_width(900)
+        w.set_cues([Cue(1, 0.0, 2.0, "en 1", "中1")], 3600.0)   # 1 小时，块约 4px
+        cue = w.cues[0]
+        self.assertLess(w._seg_rect(cue).width(), 12)
+
+        clicked: list[int] = []
+        changed: list[int] = []
+        w.cueClicked.connect(clicked.append)
+        w.cueTimesChanged.connect(changed.append)
+        x = w.x_of(1.0)
+        mouse(w, QEvent.Type.MouseButtonPress, x)
+        mouse(w, QEvent.Type.MouseMove, x + 80, buttons=LEFT)
+        mouse(w, QEvent.Type.MouseMove, x + 160, buttons=LEFT)
+        mouse(w, QEvent.Type.MouseButtonRelease, x + 160,
+              buttons=Qt.MouseButton.NoButton)
+        self.assertEqual((cue.start, cue.end), (0.0, 2.0))
+        self.assertEqual(clicked, [1])
+        self.assertEqual(changed, [])
 
     def test_click_on_empty_seeks(self) -> None:
         w = track()
